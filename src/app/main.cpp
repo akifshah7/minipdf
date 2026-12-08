@@ -1,0 +1,114 @@
+#include <cstdio>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <string>
+
+#include "app/script.h"
+
+namespace {
+
+const char* const kUsage =
+    "minipdf - a PDF viewer\n"
+    "\n"
+    "  minipdf FILE.pdf                    open the viewer\n"
+    "  minipdf [FILE.pdf] -e \"COMMANDS\"    run script commands, then exit\n"
+    "  minipdf [FILE.pdf] --script FILE    the same, with the commands in a file (- for standard input)\n"
+    "\n"
+    "A damaged file is opened as far as it can be. When a file cannot be opened,\n"
+    "or a page cannot be shown, the window says why; with a script, the reason\n"
+    "is printed and the exit status is 1.\n"
+    "\n"
+    "Options:\n"
+    "  --no-window    with a script: do not open a window (works without a display)\n"
+    "  --help         show this text\n"
+    "  --version      show the version\n"
+    "\n"
+    "Keys:\n"
+    "  Right, Down, PageDown, Space, N, J       next page\n"
+    "  Left, Up, PageUp, Backspace, P, K        previous page (also Shift+Space)\n"
+    "  Home, End                                first and last page\n"
+    "  Q, Escape                                quit\n"
+    "  The mouse wheel also turns pages.\n"
+    "\n"
+    "Script commands, separated by newlines or semicolons:\n";
+
+int usageError(const std::string& message) {
+    std::cerr << "minipdf: " << message << "\nTry: minipdf --help\n";
+    return 2;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    std::string file, script;
+    bool haveScript = false, noWindow = false;
+
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--help" || arg == "-h") {
+            std::cout << kUsage << minipdf::kScriptHelp;
+            return 0;
+        } else if (arg == "--version") {
+            std::cout << "minipdf 0.1\n";
+            return 0;
+        } else if (arg == "--no-window") {
+            noWindow = true;
+        } else if (arg == "-e" || arg == "--script") {
+            if (i + 1 >= argc) return usageError(arg + " needs a value");
+            if (haveScript) return usageError("give only one of -e and --script");
+            haveScript = true;
+            const std::string value = argv[++i];
+            if (arg == "-e") {
+                script = value;
+            } else if (value == "-") {
+                script.assign(std::istreambuf_iterator<char>(std::cin), std::istreambuf_iterator<char>());
+            } else {
+                std::ifstream in(value, std::ios::binary);
+                if (!in) {
+                    std::cerr << "minipdf: cannot read the script " << value << "\n";
+                    return 1;
+                }
+                script.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+            }
+        } else if (arg.size() > 1 && arg[0] == '-') {
+            return usageError("unknown option " + arg);
+        } else if (file.empty()) {
+            file = arg;
+        } else {
+            return usageError("only one file can be opened");
+        }
+    }
+
+    if (noWindow && !haveScript) return usageError("--no-window needs a script (-e or --script)");
+    if (file.empty() && !haveScript) {
+        std::cerr << kUsage << minipdf::kScriptHelp;
+        return 2;
+    }
+
+    minipdf::Session session;
+    session.useWindow = !noWindow;
+    std::string error;
+    if (!file.empty() && !session.open(file, &error)) {
+        std::cerr << "minipdf: " << error << "\n";
+        // Without a script someone is looking at the screen, not the
+        // terminal: the window opens anyway and says why there is no page.
+        if (!haveScript && !session.viewer.hasDocument() && session.showWindow(&error)) {
+            session.window->runLoop();
+        }
+        return 1;
+    }
+
+    if (haveScript) {
+        if (!minipdf::runScript(session, script, std::cout, &error)) {
+            std::cout.flush();
+            std::cerr << "minipdf: " << error << "\n";
+            return 1;
+        }
+        std::cout.flush();
+        return 0;
+    }
+
+    session.window->runLoop();
+    return 0;
+}

@@ -1,0 +1,72 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+#include "base/geometry.h"
+
+namespace minipdf {
+
+// Turns polygons into anti-aliased pixel coverage.
+//
+// Each pixel row is sampled on several sub-scanlines. On each one the edge
+// crossings are sorted and walked with a running winding number, and the
+// covered stretches are added to the row with exact horizontal coverage.
+// Because the winding number is real, shapes that overlap (as the pieces of a
+// stroked line do) fill exactly as their union.
+class Rasterizer {
+public:
+    void clear();
+    // Says that only the rows [y0, y1) will be swept, so edges that lie
+    // wholly outside them need not be kept. Lasts until the next clear().
+    void setBand(double y0, double y1);
+    void moveTo(double x, double y);
+    void lineTo(double x, double y);
+    void closePath();
+    void addPolygon(const Point* points, int count);
+
+    bool empty() const { return edges_.empty(); }
+
+    // Pixel bounds of everything added; x1 and y1 are exclusive.
+    void bounds(int& x0, int& y0, int& x1, int& y1) const;
+
+    // Starts a sweep limited to the pixel rectangle [x0,x1) x [y0,y1).
+    void begin(int x0, int y0, int x1, int y1, bool evenOdd = false);
+
+    // The next pixel row with any coverage: `n` values (0-255) for the pixels
+    // x..x+n-1 of row y. False when the sweep is done.
+    bool nextRow(int& y, int& x, const uint8_t*& coverage, int& n);
+
+private:
+    struct Edge {
+        double x0, y0, x1, y1;  // y0 < y1
+        double slope;           // dx/dy
+        int dir;                // +1 when drawn downwards, -1 upwards
+    };
+    struct Crossing {
+        double x;
+        int dir;
+    };
+
+    void addEdge(double xa, double ya, double xb, double yb);
+    void addSpan(double xa, double xb, int& lo, int& hi);
+
+    std::vector<Edge> edges_;
+    double startX_ = 0, startY_ = 0, curX_ = 0, curY_ = 0;
+    bool open_ = false;
+    bool banded_ = false;
+    double bandY0_ = 0, bandY1_ = 0;
+    double minX_ = 0, minY_ = 0, maxX_ = 0, maxY_ = 0;
+
+    // Sweep state.
+    int clipX0_ = 0, clipX1_ = 0, row_ = 0, rowEnd_ = 0;
+    bool evenOdd_ = false;
+    size_t next_ = 0;
+    std::vector<size_t> active_;
+    std::vector<Crossing> crossings_;
+    std::vector<float> area_, delta_;
+    std::vector<uint8_t> coverage_;
+};
+
+}  // namespace minipdf

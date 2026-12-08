@@ -1,0 +1,193 @@
+#include "render/raster.h"
+
+#include <algorithm>
+#include <climits>
+#include <cmath>
+
+namespace minipdf {
+
+namespace {
+const int kSubScanlines = 8;
+const double kMaxCoord = 1e7;  // keeps pixel coordinates inside int range
+}  // namespace
+
+void Rasterizer::clear() {
+    edges_.clear();
+    open_ = false;
+    banded_ = false;
+}
+
+void Rasterizer::setBand(double y0, double y1) {
+    banded_ = true;
+    bandY0_ = y0;
+    bandY1_ = y1;
+}
+
+void Rasterizer::moveTo(double x, double y) {
+    closePath();
+    startX_ = curX_ = x;
+    startY_ = curY_ = y;
+    open_ = true;
+}
+
+void Rasterizer::lineTo(double x, double y) {
+    if (!open_) {
+        moveTo(x, y);
+        return;
+    }
+    addEdge(curX_, curY_, x, y);
+    curX_ = x;
+    curY_ = y;
+}
+
+void Rasterizer::closePath() {
+    if (open_) addEdge(curX_, curY_, startX_, startY_);
+    open_ = false;
+}
+
+void Rasterizer::addPolygon(const Point* points, int count) {
+    if (count < 3) return;
+    moveTo(points[0].x, points[0].y);
+    for (int i = 1; i < count; ++i) lineTo(points[i].x, points[i].y);
+    closePath();
+}
+
+void Rasterizer::addEdge(double xa, double ya, double xb, double yb) {
+    if (!(std::fabs(xa) < kMaxCoord && std::fabs(ya) < kMaxCoord && std::fabs(xb) < kMaxCoord &&
+          std::fabs(yb) < kMaxCoord)) {
+        return;  // also drops NaN
+    }
+    if (banded_ && (std::max(ya, yb) <= bandY0_ || std::min(ya, yb) >= bandY1_)) return;
+    if (edges_.empty()) {
+        minX_ = maxX_ = xa;
+        minY_ = maxY_ = ya;
+    }
+    minX_ = std::min({minX_, xa, xb});
+    maxX_ = std::max({maxX_, xa, xb});
+    minY_ = std::min({minY_, ya, yb});
+    maxY_ = std::max({maxY_, ya, yb});
+    if (ya == yb) return;  // a horizontal edge crosses no scanline
+    Edge e;
+    if (ya < yb) {
+        e = {xa, ya, xb, yb, 0, 1};
+    } else {
+        e = {xb, yb, xa, ya, 0, -1};
+    }
+    e.slope = (e.x1 - e.x0) / (e.y1 - e.y0);
+    edges_.push_back(e);
+}
+
+void Rasterizer::bounds(int& x0, int& y0, int& x1, int& y1) const {
+    if (edges_.empty()) {
+        x0 = y0 = x1 = y1 = 0;
+        return;
+    }
+    x0 = static_cast<int>(std::floor(minX_));
+    y0 = static_cast<int>(std::floor(minY_));
+    x1 = static_cast<int>(std::ceil(maxX_));
+    y1 = static_cast<int>(std::ceil(maxY_));
+}
+
+void Rasterizer::begin(int x0, int y0, int x1, int y1, bool evenOdd) {
+    closePath();
+    int bx0, by0, bx1, by1;
+    bounds(bx0, by0, bx1, by1);
+    clipX0_ = std::max(x0, bx0);
+    clipX1_ = std::max(clipX0_, std::min(x1, bx1));
+    row_ = std::max(y0, by0);
+    rowEnd_ = std::min(y1, by1);
+    evenOdd_ = evenOdd;
+    next_ = 0;
+    active_.clear();
+    std::sort(edges_.begin(), edges_.end(), [](const Edge& a, const Edge& b) { return a.y0 < b.y0; });
+
+    const size_t width = static_cast<size_t>(clipX1_ - clipX0_);
+    area_.assign(width + 2, 0.0f);
+    delta_.assign(width + 2, 0.0f);
+    coverage_.assign(width + 1, 0);
+    if (width == 0) rowEnd_ = row_;
+}
+
+void Rasterizer::addSpan(double xa, double xb, int& lo, int& hi) {
+    xa = std::max(xa, static_cast<double>(clipX0_)) - clipX0_;
+    xb = std::min(xb, static_cast<double>(clipX1_)) - clipX0_;
+    if (!(xb > xa)) return;
+    const int ia = static_cast<int>(xa);
+    const int ib = static_cast<int>(xb);
+    const float weight = 1.0f / kSubScanlines;
+    if (ia == ib) {
+        area_[ia] += static_cast<float>(xb - xa) * weight;
+    } else {
+        // Partly covered pixels at both ends; the full ones in between are
+        // recorded as a start and a stop and summed when the row is finished.
+        area_[ia] += static_cast<float>(ia + 1 - xa) * weight;
+        delta_[ia + 1] += weight;
+        delta_[ib] -= weight;
+        area_[ib] += static_cast<float>(xb - ib) * weight;
+    }
+    lo = std::min(lo, ia);
+    hi = std::max(hi, ib);
+}
+
+bool Rasterizer::nextRow(int& outY, int& outX, const uint8_t*& outCoverage, int& outN) {
+    const int width = clipX1_ - clipX0_;
+    while (row_ < rowEnd_) {
+        if (active_.empty()) {
+            if (next_ >= edges_.size()) return false;
+            // Nothing crosses the rows before the next edge starts.
+            row_ = std::max(row_, static_cast<int>(std::floor(edges_[next_].y0)));
+            if (row_ >= rowEnd_) return false;
+        }
+
+        const int y = row_++;
+        int lo = INT_MAX, hi = INT_MIN;
+        for (int s = 0; s < kSubScanlines; ++s) {
+            const double sy = y + (s + 0.5) / kSubScanlines;
+            while (next_ < edges_.size() && edges_[next_].y0 <= sy) active_.push_back(next_++);
+
+            crossings_.clear();
+            for (size_t i = 0; i < active_.size();) {
+                const Edge& e = edges_[active_[i]];
+                if (e.y1 <= sy) {
+                    active_[i] = active_.back();
+                    active_.pop_back();
+                    continue;
+                }
+                crossings_.push_back({e.x0 + (sy - e.y0) * e.slope, e.dir});
+                ++i;
+            }
+            if (crossings_.size() < 2) continue;
+            std::sort(crossings_.begin(), crossings_.end(),
+                      [](const Crossing& a, const Crossing& b) { return a.x < b.x; });
+
+            int winding = 0;
+            double start = 0;
+            for (const Crossing& c : crossings_) {
+                const bool was = evenOdd_ ? (winding & 1) != 0 : winding != 0;
+                winding += c.dir;
+                const bool now = evenOdd_ ? (winding & 1) != 0 : winding != 0;
+                if (!was && now) start = c.x;
+                else if (was && !now) addSpan(start, c.x, lo, hi);
+            }
+        }
+        if (lo > hi) continue;
+
+        float running = 0;
+        for (int i = lo; i <= hi; ++i) {
+            running += delta_[i];
+            const float v = running + area_[i];
+            delta_[i] = 0;
+            area_[i] = 0;
+            if (i < width) coverage_[i] = static_cast<uint8_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f);
+        }
+        hi = std::min(hi, width - 1);
+        outY = y;
+        outX = clipX0_ + lo;
+        outCoverage = coverage_.data() + lo;
+        outN = hi - lo + 1;
+        return true;
+    }
+    return false;
+}
+
+}  // namespace minipdf

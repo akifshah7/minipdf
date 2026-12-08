@@ -1,0 +1,228 @@
+#include "app/script.h"
+
+#include <SDL.h>
+
+#include <cstdlib>
+#include <vector>
+
+#include "app/report.h"
+#include "pdf/text.h"
+
+namespace minipdf {
+
+const char* const kScriptHelp =
+    "  open FILE          open a PDF file\n"
+    "  page N             go to page N (the first page is 1)\n"
+    "  next, prev         go one page forwards or back\n"
+    "  first, last        go to the first or last page\n"
+    "  key NAME           press a key, e.g. Right, PageUp, Home, Q\n"
+    "  resize W H         set the window size in pixels\n"
+    "  save FILE [DPI]    save the current page as a picture (.png or .ppm):\n"
+    "                     as shown in the window, or at DPI dots per inch\n"
+    "  screenshot FILE    save the whole window\n"
+    "  info               print what was read from the file as a whole\n"
+    "  dump               print what was read from the current page\n"
+    "  text               print the text of the current page\n"
+    "  timing             print how long the file took to open and the current\n"
+    "                     page takes to read and draw\n"
+    "  wait MS            keep the window up for MS milliseconds\n"
+    "  quit               stop\n";
+
+namespace {
+
+// Splits a script into commands, and each command into words. Double quotes
+// keep spaces and semicolons in a word; '#' starts a comment.
+std::vector<std::vector<std::string>> splitScript(const std::string& script) {
+    std::vector<std::vector<std::string>> commands;
+    std::vector<std::string> words;
+    std::string word;
+    bool inWord = false, inQuotes = false, inComment = false;
+    auto endWord = [&] {
+        if (inWord) words.push_back(word);
+        word.clear();
+        inWord = false;
+    };
+    auto endCommand = [&] {
+        endWord();
+        if (!words.empty()) commands.push_back(words);
+        words.clear();
+    };
+    for (char c : script) {
+        if (inComment) {
+            if (c == '\n') inComment = false;
+            else continue;
+        }
+        if (inQuotes) {
+            if (c == '"') inQuotes = false;
+            else word += c;
+        } else if (c == '"') {
+            inQuotes = true;
+            inWord = true;
+        } else if (c == '\n' || c == ';') {
+            endCommand();
+        } else if (c == '#' && !inWord) {
+            inComment = true;
+        } else if (c == ' ' || c == '\t' || c == '\r') {
+            endWord();
+        } else {
+            word += c;
+            inWord = true;
+        }
+    }
+    endCommand();
+    return commands;
+}
+
+bool parseInt(const std::string& s, int& out) {
+    if (s.empty() || s.size() > 9) return false;
+    char* end = nullptr;
+    const long v = std::strtol(s.c_str(), &end, 10);
+    if (*end != '\0') return false;
+    out = static_cast<int>(v);
+    return true;
+}
+
+}  // namespace
+
+bool Session::open(const std::string& path, std::string* error) {
+    if (!viewer.open(path, error)) return false;
+    return showWindow(error);
+}
+
+bool Session::showWindow(std::string* error) {
+    if (!useWindow || window) return true;
+    window = std::make_unique<Window>(viewer);
+    if (!window->create(error)) {
+        window.reset();
+        return false;
+    }
+    return true;
+}
+
+bool runScript(Session& session, const std::string& script, std::ostream& out, std::string* error) {
+    Viewer& viewer = session.viewer;
+    for (const std::vector<std::string>& words : splitScript(script)) {
+        const std::string& name = words[0];
+        const size_t args = words.size() - 1;
+        auto fail = [&](const std::string& why) {
+            *error = name + ": " + why;
+            return false;
+        };
+        auto wrongArguments = [&](const char* usage) { return fail(std::string("expected \"") + usage + "\""); };
+        // For the commands that give out what is on the page: true, with the
+        // error set, when the current page cannot be shown.
+        auto pageFailed = [&] {
+            const std::string& why = viewer.content(viewer.currentPage())->error;
+            if (why.empty()) return false;
+            *error = name + ": page " + std::to_string(viewer.currentPage() + 1) + " cannot be shown: " + why;
+            return true;
+        };
+
+        if (name == "quit") return true;
+        if (name == "open") {
+            if (args != 1) return wrongArguments("open FILE");
+            std::string why;
+            if (!session.open(words[1], &why)) {
+                *error = why;
+                return false;
+            }
+        } else if (!viewer.hasDocument()) {
+            return fail("no file is open; use \"open FILE\" first");
+        } else if (name == "page") {
+            int n = 0;
+            if (args != 1 || !parseInt(words[1], n)) return wrongArguments("page N");
+            if (n < 1 || n > viewer.pageCount()) {
+                return fail("there is no page " + words[1] + "; the file has " + std::to_string(viewer.pageCount()));
+            }
+            viewer.goToPage(n - 1);
+        } else if (name == "next") {
+            viewer.run(Command::NextPage);
+        } else if (name == "prev") {
+            viewer.run(Command::PreviousPage);
+        } else if (name == "first") {
+            viewer.run(Command::FirstPage);
+        } else if (name == "last") {
+            viewer.run(Command::LastPage);
+        } else if (name == "key") {
+            if (args != 1) return wrongArguments("key NAME");
+            const SDL_Keycode key = SDL_GetKeyFromName(words[1].c_str());
+            if (key == SDLK_UNKNOWN) return fail("there is no key called " + words[1]);
+            if (!viewer.run(Window::commandForKey(key, false))) return true;
+        } else if (name == "resize") {
+            int w = 0, h = 0;
+            if (args != 2 || !parseInt(words[1], w) || !parseInt(words[2], h) || w < 64 || h < 64) {
+                return wrongArguments("resize WIDTH HEIGHT");
+            }
+            if (session.window) session.window->resize(w, h);
+            else viewer.setViewport(w, h);
+        } else if (name == "save") {
+            int dpi = 0;
+            if (args < 1 || args > 2 || (args == 2 && (!parseInt(words[2], dpi) || dpi < 8 || dpi > 1200))) {
+                return wrongArguments("save FILE [DPI]");
+            }
+            if (pageFailed()) return false;
+            std::string why;
+            bool ok;
+            if (args == 2) {
+                const pdf::Document::Page& page = viewer.document().page(viewer.currentPage());
+                if (page.shownWidth() * page.shownHeight() * (dpi / 72.0) * (dpi / 72.0) > 2e8) {
+                    return fail("the picture would have more than 200 million pixels; use a lower DPI");
+                }
+                ok = viewer.renderPage(viewer.currentPage(), dpi / 72.0).save(words[1], &why);
+            } else {
+                ok = viewer.pageImage().save(words[1], &why);
+            }
+            if (!ok) return fail(why);
+        } else if (name == "screenshot") {
+            if (args != 1) return wrongArguments("screenshot FILE");
+            std::string why;
+            Pixmap shot;
+            if (session.window) {
+                session.window->present();
+                if (!session.window->screenshot(shot, &why)) return fail(why);
+            } else {
+                shot = viewer.frame();
+            }
+            if (!shot.save(words[1], &why)) return fail(why);
+        } else if (name == "info") {
+            printDocumentInfo(viewer, out);
+        } else if (name == "dump") {
+            printPageDump(viewer, viewer.currentPage(), out);
+            if (pageFailed()) {
+                out.flush();
+                return false;
+            }
+        } else if (name == "text") {
+            if (pageFailed()) return false;
+            out << pdf::extractText(viewer.content(viewer.currentPage())->list);
+        } else if (name == "timing") {
+            if (pageFailed()) return false;
+            printTiming(viewer, viewer.currentPage(), out);
+        } else if (name == "wait") {
+            int ms = 0;
+            if (args != 1 || !parseInt(words[1], ms) || ms < 0 || ms > 600000) return wrongArguments("wait MILLISECONDS");
+            if (session.window) {
+                const Uint32 until = SDL_GetTicks() + static_cast<Uint32>(ms);
+                for (;;) {
+                    session.window->present();
+                    const Sint32 left = static_cast<Sint32>(until - SDL_GetTicks());
+                    if (left <= 0) break;
+                    if (!session.window->pump(left)) return true;
+                }
+            }
+        } else {
+            return fail("unknown command; see minipdf --help");
+        }
+
+        out.flush();
+        // Keep the window in step, so a screenshot or an onlooker sees each command's effect.
+        if (session.window) {
+            session.window->present();
+            if (!session.window->pump(0)) return true;
+            session.window->present();
+        }
+    }
+    return true;
+}
+
+}  // namespace minipdf
