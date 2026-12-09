@@ -24,6 +24,7 @@ struct GlyphKey {
     float advance = 0;        // thousandths of an em
     font::Style style;
     float a = 0, b = 0, c = 0, d = 0;  // em to device pixels
+    float grow = 0;                    // pixels added to the pen, for outlined text
     uint8_t subX = 0, subY = 0;        // quarter-pixel position of the origin
 
     bool operator==(const GlyphKey& o) const;

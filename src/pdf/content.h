@@ -18,10 +18,21 @@ struct Color {
 };
 
 struct Glyph {
-    double x = 0, y = 0;    // origin on the page, in PDF units
-    float width = 0;        // advance, thousandths of an em
-    uint8_t code = 0;       // the byte in the content stream
-    char32_t unicode = 0;   // 0 when the font does not say
+    double x = 0, y = 0;    // origin on the page, in PDF units: the left end of its baseline
+    float width = 0;        // the glyph's own advance across, thousandths of an em
+    // Character and word spacing (Tc, Tw) added after the glyph, in the same
+    // unit. The next glyph of the run starts width + spacing further on,
+    // unless a number in a TJ array moves it.
+    float spacing = 0;
+    uint32_t code = 0;      // the character code in the content stream, its bytes as one number
+    char32_t unicode = 0;   // the character to draw; 0 when the font does not say
+    // In a run of vertical writing: how far the next glyph starts along the
+    // y axis of the text (negative is down the page; the spacing is added to
+    // it), and where on the glyph the text position was, from its origin.
+    // `width` is then only the room its shape is drawn in.
+    float advance = 0;
+    float vx = 0, vy = 0;
+    uint8_t codeBytes = 1;  // how many bytes the code was
 };
 
 // The glyphs of one text-showing operator.
@@ -32,15 +43,36 @@ struct TextRun {
     // Maps one em to page units: the Tf size, horizontal scaling, text matrix
     // and CTM combined. x' = a*x + c*y, y' = b*x + d*y.
     double a = 0, b = 0, c = 0, d = 0;
-    Color color;
-    int renderMode = 0;     // Tr; 3 is invisible text
+    Color color;            // the fill colour
+    Color stroke;           // the stroke colour, for the modes that outline
+    double lineWidth = 0;   // of the outline, in page units
+    // Tr: 0 fill, 1 outline, 2 both, 3 nothing (invisible text); 4 to 7 are
+    // the same four with the glyphs added to the clipping shape as well.
+    int renderMode = 0;
+    // What the run is clipped to: an entry of DisplayList::clips, or -1 for
+    // the whole page.
+    int clip = -1;
+    // Vertical writing: the glyphs follow each other down the page.
+    bool vertical = false;
     std::vector<Glyph> glyphs;
+
+    bool fills() const { return renderMode == 0 || renderMode == 2 || renderMode == 4 || renderMode == 6; }
+    bool outlines() const { return renderMode == 1 || renderMode == 2 || renderMode == 5 || renderMode == 6; }
+};
+
+// A shape that later content is clipped to: the glyphs of the text shown in
+// render modes 4 to 7 between one BT and its ET, within the shape that was
+// in force before (`parent`, or -1 for the whole page).
+struct ClipShape {
+    int parent = -1;
+    std::vector<TextRun> runs;
 };
 
 // What a page draws, in page coordinates, ready to render at any zoom and to
 // search. Only text for now; shapes and images will join it in paint order.
 struct DisplayList {
     std::vector<TextRun> runs;
+    std::vector<ClipShape> clips;
 };
 
 struct PageContent {
@@ -49,6 +81,7 @@ struct PageContent {
     int streams = 0;
     size_t bytes = 0;                   // of content, unpacked
     size_t storedBytes = 0;             // as stored in the file
+    std::vector<std::string> filters;   // the filters the content is packed with
     size_t operators = 0;
     size_t glyphs = 0;
     size_t glyphsWithoutShape = 0;      // drawn as a box by the built-in font
@@ -59,6 +92,10 @@ struct PageContent {
     // file or cannot be trusted: the page shows what could be read. Empty
     // for a page whose content is sound.
     std::string damage;
+    // What is wrong with a composite font of the page, when that leaves text
+    // as boxes or in the wrong place: the first such warning, for the viewer
+    // to say next to the page. Empty when there is none.
+    std::string fontTrouble;
     // Set when the page cannot be shown: its object or content cannot be
     // read, or the content had problems and nothing in it could be drawn.
     // Worded to follow "this page cannot be shown: ".

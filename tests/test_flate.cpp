@@ -8,6 +8,7 @@
 #include "base/inflate.h"
 #include "check.h"
 #include "deflate.h"
+#include "helpers.h"
 #include "pdf/filters.h"
 #include "zlib_vectors.h"
 
@@ -21,46 +22,6 @@ using pdfwriter::DeflateBlocks;
 namespace {
 
 const size_t kNoLimit = size_t(1) << 30;
-
-// Text that looks like PDF content: words from a small list, with now and
-// then a byte of any value. tests/zlib_vectors.h was made from the same
-// generator, so it must not change.
-std::string generate(size_t n, uint32_t seed) {
-    static const char* const words[] = {"the", "page", "stream", "object", "0 0 1 rg", "BT /F1 12 Tf", "Td", "(Hello) Tj",
-                                        "ET", "endobj", "72 700", "<<", ">>", "/Length", "q 1 0 0 1 0 0 cm Q", "\n"};
-    std::string out;
-    uint32_t state = seed;
-    while (out.size() < n) {
-        state = state * 1103515245u + 12345u;
-        const uint32_t r = (state >> 16) & 0x7FFF;
-        if (r % 23 == 0) {
-            out += static_cast<char>(r & 0xFF);
-        } else {
-            out += words[r % 16];
-            out += ' ';
-        }
-    }
-    out.resize(n);
-    return out;
-}
-
-// Bytes with no pattern to them.
-std::string noise(size_t n, uint32_t seed) {
-    std::string out;
-    uint32_t state = seed;
-    for (size_t i = 0; i < n; ++i) {
-        state = state * 1664525u + 1013904223u;
-        out += static_cast<char>(state >> 24);
-    }
-    return out;
-}
-
-std::string fromHex(const char* hex) {
-    std::string out;
-    auto digit = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
-    for (size_t i = 0; hex[i] && hex[i + 1]; i += 2) out += static_cast<char>(digit(hex[i]) * 16 + digit(hex[i + 1]));
-    return out;
-}
 
 const uint8_t* bytes(const std::string& s) { return reinterpret_cast<const uint8_t*>(s.data()); }
 
@@ -365,7 +326,16 @@ TEST(predictors_are_undone) {
     CHECK(undoPredictor(wide, PredictorParams{2, 1, 16, 3}, &error));
     CHECK(wide == std::string("\x01\x00\x01\xFF\x02\x01", 6));
 
-    // No predictor, and settings that make no sense or are not handled.
+    // Samples smaller than a byte, packed from the high bits down: four of 4
+    // bits (1, +2, +3, +15), and eight of 1 bit.
+    std::string nibbles = std::string("\x12\x3F", 2);
+    CHECK(undoPredictor(nibbles, PredictorParams{2, 1, 4, 4}, &error));
+    CHECK(nibbles == std::string("\x13\x65", 2));
+    std::string single = std::string("\xB0", 1);   // 1 0 1 1 0 0 0 0
+    CHECK(undoPredictor(single, PredictorParams{2, 1, 1, 8}, &error));
+    CHECK(single == std::string("\xDF", 1));        // 1 1 0 1 1 1 1 1
+
+    // No predictor, and settings that make no sense.
     std::string same = "unchanged";
     CHECK(undoPredictor(same, PredictorParams{1, 1, 8, 1}, &error));
     CHECK_EQ(same, std::string("unchanged"));
@@ -373,7 +343,6 @@ TEST(predictors_are_undone) {
     CHECK(!undoPredictor(same, PredictorParams{12, 0, 8, 1}, &error));
     CHECK(!undoPredictor(same, PredictorParams{12, 1, 3, 1}, &error));
     CHECK(!undoPredictor(same, PredictorParams{12, 1, 8, 0}, &error));
-    CHECK(!undoPredictor(same, PredictorParams{2, 1, 4, 4}, &error));
     CHECK(!error.empty());
     CHECK_EQ(same, std::string("unchanged"));
     std::string empty;

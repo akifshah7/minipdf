@@ -5,10 +5,13 @@
 #include <string>
 #include <vector>
 
+#include "encoders.h"
+
 // A small PDF writer for making test files, with the standard fonts. It
 // writes either plain PDF 1.4, where everything can be read in a text editor,
 // or what newer programs write: Flate-compressed content, and the objects and
-// the cross-reference data packed into compressed streams (PDF 1.5).
+// the cross-reference data packed into compressed streams (PDF 1.5). Streams
+// can also be packed with any of the other filters, alone or chained.
 // It is not part of the viewer.
 namespace pdfwriter {
 
@@ -28,6 +31,9 @@ struct Layout {
     // Flate-compress the object streams and the cross-reference stream (the
     // latter with a PNG predictor, as most programs write it).
     bool compressStructure = true;
+    // When not empty, the object streams and the cross-reference stream are
+    // packed with these filters instead, exactly as given.
+    std::vector<Filter> structureFilters;
     // A mistake to make on purpose: added to every offset in the
     // cross-reference data.
     int offsetError = 0;
@@ -44,6 +50,8 @@ public:
     // `dictEntries` goes inside << >> next to /Length. With `flate`, the data
     // is compressed and /Filter /FlateDecode added.
     int addStream(const std::string& dictEntries, const std::string& data, bool flate = false);
+    // The same with the data packed by a list of filters (see pack()).
+    int addStream(const std::string& dictEntries, const std::string& data, const std::vector<Filter>& filters);
     int count() const { return static_cast<int>(bodies_.size()); }
 
     std::string build(int root, const std::string& trailerEntries = "", const Layout& layout = Layout()) const;
@@ -66,18 +74,49 @@ std::string cutOffInside(const std::string& pdf, int number);
 std::string withoutTrailer(const std::string& pdf);
 // The object overwritten with zero bytes, as a hole in a download is.
 std::string blankOut(const std::string& pdf, int number);
-// The second half of the object's stream data overwritten with a fixed
-// pattern, leaving the object and the length of its data as they were.
-std::string corruptStream(const std::string& pdf, int number);
+// The second half of the object's stream data, or with `whole` all of it,
+// overwritten with a fixed pattern, leaving the object and the length of its
+// data as they were.
+std::string corruptStream(const std::string& pdf, int number, bool whole = false);
 // The number of the `nth` object (from 0) that starts with /Type /`type`, or 0.
 int objectOfType(const std::string& pdf, const std::string& type, int nth = 0);
+
+// A composite font, as most programs write the text of a page now: a Type0
+// font that reads two bytes at a time as a CID, a CID font below it with the
+// widths, and a map from the codes to text. Each of the three is an object of
+// its own in the file, and so is the font descriptor.
+struct CompositeFont {
+    std::string baseFont;                 // e.g. "ABCDEF+Sample-Regular"
+    std::string encoding = "/Identity-H"; // the value of /Encoding, as written; empty leaves it out
+    std::string cidSubtype = "CIDFontType2";
+    std::string cidEntries;               // more for the CID font: /DW, /W, ...
+    int flags = 4;                        // of the font descriptor
+    std::string descriptorEntries;        // more for the font descriptor
+    std::string toUnicode;                // the text of a CMap; empty for a font without one
+    bool descendant = true;               // false leaves /DescendantFonts out
+    // A CMap of the font's own for /Encoding, in place of `encoding`: its
+    // text, which is written as a stream, and the name it has. `cmapVertical`
+    // puts /WMode 1 in the stream's dictionary.
+    std::string cmap, cmapName;
+    bool cmapVertical = false;
+    // The CMap that one builds on, for /UseCMap in its dictionary: the text
+    // of another CMap, written as a stream of its own, or with no text only
+    // the name of a predefined one.
+    std::string baseCMap, baseCMapName;
+};
 
 class Writer;
 
 // One page being written. Coordinates are in points from the bottom-left.
 class Page {
 public:
+    // One of the 14 standard fonts by name. Text is then taken to be in
+    // WinAnsiEncoding, or in the font's own for Symbol and ZapfDingbats.
     Page& font(const std::string& baseFont, double size);
+    // A font made with Writer::addFont, by its resource name. Text widths
+    // (for textRight, paragraph and the like) are still worked out as for
+    // the last standard font chosen.
+    Page& fontResource(const std::string& resourceName, double size);
     Page& color(double r, double g, double b);
     Page& text(double x, double y, const std::string& s);
     Page& textRight(double xRight, double y, const std::string& s);
@@ -121,6 +160,14 @@ public:
     ~Writer();
 
     Page& addPage(double width = 612, double height = 792);
+    // A font of the caller's own making. `entries` is what follows
+    // /Type /Font in its dictionary: /Subtype, /BaseFont, /Encoding, /Widths
+    // and so on. `toUnicode`, when not empty, is the text of a CMap, written
+    // as a stream that the font names as its /ToUnicode. Returns the
+    // resource name ("F3") to choose the font by.
+    std::string addFont(const std::string& entries, const std::string& toUnicode = "");
+    // A composite font: its Type0 dictionary, CID font, descriptor and map.
+    std::string addFont(const CompositeFont& font);
     void setInfo(const std::string& title, const std::string& author);
 
     // Put each page's content length in a separate object.
@@ -134,6 +181,14 @@ public:
     bool pageObjectFirst = false;
     // Flate-compress the pages' content.
     bool flate = false;
+    // When not empty, the pages' content is packed with these filters
+    // instead, in the order of /Filter (see pack()). Content packed with a
+    // predictor is filled up with spaces to whole rows.
+    std::vector<Filter> filters;
+    // Leave out the second half of this page's packed content (pages count
+    // from 0), as a program that stopped writing early does. The rest of the
+    // file is sound and gives the length the data really has.
+    int shortContentPage = -1;
     Layout layout;
 
     std::string build() const;
@@ -144,7 +199,14 @@ private:
     std::string fontResource(const std::string& baseFont);
 
     std::vector<std::unique_ptr<Page>> pages_;
-    std::vector<std::string> fonts_;  // base font names; resource F<n> is index n-1
+    struct FontEntry {
+        std::string baseFont;  // of a standard font; empty for one from addFont
+        std::string entries;   // the dictionary after /Type /Font
+        std::string toUnicode;
+        bool composite = false;
+        CompositeFont parts;
+    };
+    std::vector<FontEntry> fonts_;  // resource F<n> is index n-1
     std::string title_, author_;
 };
 

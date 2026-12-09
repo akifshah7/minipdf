@@ -122,7 +122,11 @@ void printPageDump(Viewer& viewer, int pageIndex, std::ostream& out) {
         return;
     }
     out << "  content    " << plural(static_cast<size_t>(c->streams), "stream", "streams") << ", " << c->bytes << " bytes";
-    if (c->storedBytes != c->bytes && c->streams > 0) out << " (" << c->storedBytes << " in the file, compressed)";
+    if (!c->filters.empty()) {
+        out << " (" << c->storedBytes << " in the file, packed with ";
+        for (size_t i = 0; i < c->filters.size(); ++i) out << (i ? ", " : "") << c->filters[i];
+        out << ")";
+    }
     out << ", " << plural(c->operators, "operator", "operators") << "\n";
 
     out << "  fonts      ";
@@ -165,15 +169,42 @@ void printPageDump(Viewer& viewer, int pageIndex, std::ostream& out) {
     out << line;
     for (const pdf::TextRun& run : c->list.runs) {
         const pdf::Glyph& g = run.glyphs.front();
+        // Where the text position was, as in `glyphs`.
+        const double x = g.x + (g.vx * run.a + g.vy * run.c) / 1000.0, y = g.y + (g.vx * run.b + g.vy * run.d) / 1000.0;
         double angle = std::atan2(run.b, run.a) * 180 / 3.14159265358979323846;
         if (angle < -0.05) angle += 360;
         if (angle < 0.05 || angle > 359.95) angle = 0;
-        std::snprintf(line, sizeof line, "         %10.2f %9.2f %7.2f %6.1f  %-5s  #%06X  ", g.x, g.y,
+        std::snprintf(line, sizeof line, "         %10.2f %9.2f %7.2f %6.1f  %-5s  #%06X  ", x, y,
                       std::hypot(run.c, run.d), angle, ("/" + run.fontName).c_str(),
                       static_cast<unsigned>(run.color.rgb()));
         out << line << quoted(pdf::runText(run));
+        if (run.vertical) out << "  (top to bottom)";
         if (run.renderMode == 3) out << "  (invisible)";
         out << "\n";
+    }
+}
+
+void printPageGlyphs(Viewer& viewer, int pageIndex, std::ostream& out) {
+    std::shared_ptr<const pdf::PageContent> c = viewer.content(pageIndex);
+    char line[160];
+    std::snprintf(line, sizeof line, "%10s %9s %8s %7s  %-5s %4s  %s\n", "x", "y", "advance", "size", "font", "code", "text");
+    out << line;
+    // x and y are where the text position was for the glyph: its origin,
+    // or in vertical writing the point at its top that the font names. The
+    // advance is how far the next glyph starts along the line, which in
+    // vertical writing is down the page; those glyphs are marked "down".
+    for (const pdf::TextRun& run : c->list.runs) {
+        const double across = std::hypot(run.a, run.b), em = std::hypot(run.c, run.d);
+        for (const pdf::Glyph& g : run.glyphs) {
+            pdf::TextRun one;
+            one.font = run.font;
+            one.glyphs.push_back(g);
+            const double x = g.x + (g.vx * run.a + g.vy * run.c) / 1000.0, y = g.y + (g.vx * run.b + g.vy * run.d) / 1000.0;
+            const double advance = run.vertical ? -(g.advance + g.spacing) / 1000.0 * em : (g.width + g.spacing) / 1000.0 * across;
+            std::snprintf(line, sizeof line, "%10.3f %9.3f %8.3f %7.2f  %-5s %4u  ", x, y, advance, em,
+                          ("/" + run.fontName).c_str(), static_cast<unsigned>(g.code));
+            out << line << quoted(pdf::runText(one)) << (run.vertical ? "  down" : "") << "\n";
+        }
     }
 }
 

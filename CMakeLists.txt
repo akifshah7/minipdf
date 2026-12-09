@@ -27,7 +27,9 @@ add_library(minipdf_core STATIC
   src/base/file.cpp
   src/base/inflate.cpp
   src/font/builtin.cpp
+  src/font/glyphnames.cpp
   src/font/metrics.cpp
+  src/pdf/cmap.cpp
   src/pdf/content.cpp
   src/pdf/document.cpp
   src/pdf/encoding.cpp
@@ -58,7 +60,7 @@ add_executable(minipdf src/app/main.cpp)
 target_link_libraries(minipdf PRIVATE minipdf_app)
 
 # Test tools: a PDF writer and a program that writes sample files with it.
-add_library(pdfwriter STATIC tools/pdfwriter.cpp tools/deflate.cpp)
+add_library(pdfwriter STATIC tools/pdfwriter.cpp tools/deflate.cpp tools/encoders.cpp)
 target_include_directories(pdfwriter PUBLIC tools)
 target_link_libraries(pdfwriter PUBLIC minipdf_core)
 
@@ -76,6 +78,9 @@ add_executable(minipdf_tests
   tests/test_robust.cpp
   tests/test_repair.cpp
   tests/test_flate.cpp
+  tests/test_filters.cpp
+  tests/test_text.cpp
+  tests/test_composite.cpp
   tests/test_packed.cpp
 )
 target_link_libraries(minipdf_tests PRIVATE minipdf_app pdfwriter)
@@ -145,6 +150,168 @@ add_exit_1_test(badpage "page 2; dump" "^minipdf: dump: page 2 cannot be shown: 
 add_exit_1_test(stub "info" "^minipdf: cannot open .*broken-stub.pdf: none of the 4 pages the file lists is in it")
 add_exit_1_test(badobjects "page 2; text; page 3; text"
   "^minipdf: text: page 3 cannot be shown: the page cannot be read: object 16 is in the damaged part of object stream 22")
+
+# The other filters, alone, with predictors and one inside another: the tour
+# file with its content packed each way reads like the plain one.
+foreach(filters hex a85 rl lzw lzw:late flate:png flate:tiff lzw:png lzw:tiff a85,flate hex,rl,lzw:png a85,hex,lzw:tiff,flate:png)
+  string(MAKE_C_IDENTIFIER ${filters} name)
+  add_test(NAME filters_write_${name} COMMAND mkpdf --filters ${filters} tour ${CMAKE_BINARY_DIR}/filters-${name}.pdf)
+  set_tests_properties(filters_write_${name} PROPERTIES FIXTURES_SETUP filters_${name})
+  add_test(NAME filters_read_${name} COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/filters-${name}.pdf -e "info; dump; last; text")
+  set_tests_properties(filters_read_${name} PROPERTIES FIXTURES_REQUIRED filters_${name}
+    PASS_REGULAR_EXPRESSION "warnings  none.* in the file, packed with [A-Z].*text       38 runs, 976 glyphs.*warnings   none.*page 4")
+endforeach()
+# Where Ghostscript is installed it reads the same files, as a check on the
+# writer's encoders by a reader that is not minipdf: the text it finds in
+# each must be the text it finds in the plain file. Nothing else uses it.
+find_program(GHOSTSCRIPT gs)
+message(STATUS "Tests have Ghostscript read the packed sample files: ${GHOSTSCRIPT}")
+if(GHOSTSCRIPT)
+  foreach(filters hex a85 rl lzw lzw:late flate:png flate:tiff lzw:png lzw:tiff a85,flate hex,rl,lzw:png a85,hex,lzw:tiff,flate:png)
+    string(MAKE_C_IDENTIFIER ${filters} name)
+    add_test(NAME filters_ghostscript_${name} COMMAND sh -c
+      "for f in sample-tour filters-${name}; do '${GHOSTSCRIPT}' -q -dNOPAUSE -dBATCH -sDEVICE=txtwrite -sOutputFile='${CMAKE_BINARY_DIR}/gs-${name}-'$f.txt '${CMAKE_BINARY_DIR}/'$f.pdf >/dev/null 2>&1 || exit 1; done; grep -q 'An A4 page of running text' '${CMAKE_BINARY_DIR}/gs-${name}-sample-tour.txt' && cmp '${CMAKE_BINARY_DIR}/gs-${name}-sample-tour.txt' '${CMAKE_BINARY_DIR}/gs-${name}-filters-${name}.txt'")
+    set_tests_properties(filters_ghostscript_${name} PROPERTIES FIXTURES_REQUIRED "sample;filters_${name}")
+  endforeach()
+endif()
+
+# The page of everything text can do, and the chart of the built-in font.
+add_test(NAME text_write COMMAND mkpdf text ${CMAKE_BINARY_DIR}/sample-text.pdf)
+set_tests_properties(text_write PROPERTIES FIXTURES_SETUP text)
+add_test(NAME text_read COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/sample-text.pdf -e "dump; text; save ${CMAKE_BINARY_DIR}/sample-text.png 100")
+set_tests_properties(text_read PROPERTIES FIXTURES_REQUIRED text
+  PASS_REGULAR_EXPRESSION "90 runs, 2936 glyphs.*25 glyphs with no shape.*warnings   none.*LETTER-SPACED WITH TC.*LETTERS MOVED BY TJ.*Sphinx of black quartz.*The first flight: five floors, a fine flourish")
+add_test(NAME glyphs_write COMMAND mkpdf --flate glyphs ${CMAKE_BINARY_DIR}/sample-glyphs.pdf)
+set_tests_properties(glyphs_write PROPERTIES FIXTURES_SETUP glyphs)
+add_test(NAME glyphs_read COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/sample-glyphs.pdf -e "dump; last; dump")
+set_tests_properties(glyphs_read PROPERTIES FIXTURES_REQUIRED glyphs
+  PASS_REGULAR_EXPRESSION "page 1 of 3.*not drawn  nothing: everything on the page was drawn.*warnings   none.*page 3 of 3.*not drawn  nothing: everything on the page was drawn")
+
+# The page of composite fonts, plain and as newer programs write it; and the
+# same page with fonts that cannot name their characters, which is shown with
+# a warning and is not a failure.
+add_test(NAME composite_write COMMAND mkpdf composite ${CMAKE_BINARY_DIR}/sample-composite.pdf)
+set_tests_properties(composite_write PROPERTIES FIXTURES_SETUP composite)
+add_test(NAME composite_read COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/sample-composite.pdf -e "dump; text; save ${CMAKE_BINARY_DIR}/sample-composite.png 100")
+set_tests_properties(composite_read PROPERTIES FIXTURES_REQUIRED composite
+  PASS_REGULAR_EXPRESSION "66 runs, 2211 glyphs.*23 glyphs with no shape.*warnings   none.*Sphinx of black quartz, judge my vow: 0123456789.*LETTERS MOVED BY TJ.*The first flight: five floors, a fine flourish.*its parents define.*in thousandths of the type size. The reader opens the manual and expects the")
+add_test(NAME composite_write_packed COMMAND mkpdf --packed composite ${CMAKE_BINARY_DIR}/sample-composite-packed.pdf)
+set_tests_properties(composite_write_packed PROPERTIES FIXTURES_SETUP composite_packed)
+add_test(NAME composite_read_packed COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/sample-composite-packed.pdf -e "info; dump; text")
+set_tests_properties(composite_read_packed PROPERTIES FIXTURES_REQUIRED composite_packed
+  PASS_REGULAR_EXPRESSION "packed in object streams.*66 runs, 2211 glyphs.*23 glyphs with no shape.*warnings   none.*The first flight: five floors, a fine flourish")
+add_test(NAME broken_write_nomap COMMAND mkpdf broken nomap ${CMAKE_BINARY_DIR}/broken-nomap.pdf)
+set_tests_properties(broken_write_nomap PROPERTIES FIXTURES_SETUP broken_nomap)
+add_test(NAME broken_read_nomap COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/broken-nomap.pdf -e "dump; text")
+set_tests_properties(broken_read_nomap PROPERTIES FIXTURES_REQUIRED broken_nomap
+  PASS_REGULAR_EXPRESSION "66 runs, 2211 glyphs.*1316 glyphs with no shape.*warnings   font /F3 \\(Sample-Regular\\) does not say what its characters are \\(it has no /ToUnicode map\\): they are placed but shown as boxes, and their text cannot be read.*Composite fonts: two-byte codes")
+add_test(NAME broken_write_badmap COMMAND mkpdf broken badmap ${CMAKE_BINARY_DIR}/broken-badmap.pdf)
+set_tests_properties(broken_write_badmap PROPERTIES FIXTURES_SETUP broken_badmap)
+add_test(NAME broken_read_badmap COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/broken-badmap.pdf -e "dump; text")
+set_tests_properties(broken_read_badmap PROPERTIES FIXTURES_REQUIRED broken_badmap
+  PASS_REGULAR_EXPRESSION "66 runs, 2211 glyphs.*warnings   font /F4 \\(Sample-Bold\\) has a damaged /ToUnicode map \\(it stops before its end\\).*font /F4 \\(Sample-Bold\\): 26 characters on this page are not in its /ToUnicode map.*as first used Pack my .*How vexingly quick daft zebras jump!")
+add_test(NAME broken_write_badmap_flate COMMAND mkpdf --flate broken badmap ${CMAKE_BINARY_DIR}/broken-badmap-flate.pdf)
+set_tests_properties(broken_write_badmap_flate PROPERTIES FIXTURES_SETUP broken_badmap_flate)
+add_test(NAME broken_read_badmap_flate COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/broken-badmap-flate.pdf -e "dump; text")
+set_tests_properties(broken_read_badmap_flate PROPERTIES FIXTURES_REQUIRED broken_badmap_flate
+  PASS_REGULAR_EXPRESSION "66 runs, 2211 glyphs.*warnings   font /F4 \\(Sample-Bold\\) has a /ToUnicode map that cannot be read \\(its compressed data is damaged [0-9]+ bytes in.*How vexingly quick daft zebras jump!")
+
+# The page of CMaps and vertical writing; then the same with bytes in its
+# strings that are no code, which are passed over, and with a damaged CMap,
+# plain (its two-byte codes are lost) and compressed (all of it is).
+add_test(NAME cmaps_write COMMAND mkpdf cmaps ${CMAKE_BINARY_DIR}/sample-cmaps.pdf)
+set_tests_properties(cmaps_write PROPERTIES FIXTURES_SETUP cmaps)
+add_test(NAME cmaps_read COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/sample-cmaps.pdf -e "dump; text; save ${CMAKE_BINARY_DIR}/sample-cmaps.png 100")
+set_tests_properties(cmaps_read PROPERTIES FIXTURES_REQUIRED cmaps
+  PASS_REGULAR_EXPRESSION "the CMap /Mixed-H in the file \\(codes of 1 or 2 bytes\\).*the CMap /Long-H in the file \\(codes of 1 or 2 or 4 bytes\\).*Identity-V, written top to bottom.*58 runs, 1413 glyphs.*18 glyphs with no shape.*warnings   none.*IDENTITY-V\"  \\(top to bottom\\).*ASCII in one byte, .* in two: 100 .* 200 .* 300.*Identity-H, but four codes moved: WAXY letters, an em each.*TJ MOVES DOWN.*THE COLUMNS OF A\nPAGE OF VERTICAL\nTEXT RUN FROM THE\nRIGHT TO THE LEFT")
+add_test(NAME cmaps_write_packed COMMAND mkpdf --packed cmaps ${CMAKE_BINARY_DIR}/sample-cmaps-packed.pdf)
+set_tests_properties(cmaps_write_packed PROPERTIES FIXTURES_SETUP cmaps_packed)
+add_test(NAME cmaps_read_packed COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/sample-cmaps-packed.pdf -e "info; dump; text")
+set_tests_properties(cmaps_read_packed PROPERTIES FIXTURES_REQUIRED cmaps_packed
+  PASS_REGULAR_EXPRESSION "packed in object streams.*58 runs, 1413 glyphs.*warnings   none.*THE COLUMNS OF A\nPAGE OF VERTICAL")
+add_test(NAME broken_write_badcode COMMAND mkpdf broken badcode ${CMAKE_BINARY_DIR}/broken-badcode.pdf)
+set_tests_properties(broken_write_badcode PROPERTIES FIXTURES_SETUP broken_badcode)
+add_test(NAME broken_read_badcode COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/broken-badcode.pdf -e "dump; text")
+set_tests_properties(broken_read_badcode PROPERTIES FIXTURES_REQUIRED broken_badcode
+  PASS_REGULAR_EXPRESSION "58 runs, 1413 glyphs.*warnings   font /F10 \\(Sample-Regular\\): 4 codes on this page are not in its CMap \\(the first is <FF>\\); skipped.*font /F3 \\(Sample-Regular\\): 26 codes on this page are not in its CMap \\(the first is <FF>\\); skipped.*ASCII in one byte, .* in two: 100 .* 200 .* 300.*AWAY, .*, kerned across both lengths")
+add_test(NAME broken_write_badcmap COMMAND mkpdf broken badcmap ${CMAKE_BINARY_DIR}/broken-badcmap.pdf)
+set_tests_properties(broken_write_badcmap PROPERTIES FIXTURES_SETUP broken_badcmap)
+add_test(NAME broken_read_badcmap COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/broken-badcmap.pdf -e "dump; text")
+set_tests_properties(broken_read_badcmap PROPERTIES FIXTURES_REQUIRED broken_badcmap
+  PASS_REGULAR_EXPRESSION "58 runs, 1388 glyphs.*warnings   font /F3 \\(Sample-Regular\\) has a damaged CMap \\(it stops before its end\\): codes that it no longer covers are skipped.*font /F3 \\(Sample-Regular\\): 25 codes on this page are not in its CMap \\(the first is <8140>\\); skipped.*ASCII in one byte,  in two: 100  200  300.*Four bytes for .*THE COLUMNS OF A")
+add_test(NAME broken_write_badcmap_flate COMMAND mkpdf --flate broken badcmap ${CMAKE_BINARY_DIR}/broken-badcmap-flate.pdf)
+set_tests_properties(broken_write_badcmap_flate PROPERTIES FIXTURES_SETUP broken_badcmap_flate)
+add_test(NAME broken_read_badcmap_flate COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/broken-badcmap-flate.pdf -e "dump; text")
+set_tests_properties(broken_read_badcmap_flate PROPERTIES FIXTURES_REQUIRED broken_badcmap_flate
+  PASS_REGULAR_EXPRESSION "not supported yet \\(its CMap cannot be read: its compressed data.*204 character codes in fonts that cannot be placed yet.*warnings   font /F3 \\(Sample-Regular\\) has a CMap that cannot be read \\(its compressed data.*\\): its text is left out.*Four bytes for .*THE COLUMNS OF A")
+
+# Where Ghostscript and Python are installed: every glyph of the sample
+# pages must be where Ghostscript puts it, advance as far and stand for the
+# same text; and the tables of the standard fonts in the source must be what
+# Ghostscript's fonts give.
+find_program(PYTHON3 python3)
+if(GHOSTSCRIPT AND PYTHON3)
+  add_test(NAME text_ghostscript COMMAND ${PYTHON3} ${CMAKE_SOURCE_DIR}/tests/compare_with_ghostscript.py
+    $<TARGET_FILE:minipdf> ${CMAKE_BINARY_DIR}/sample-text.pdf)
+  set_tests_properties(text_ghostscript PROPERTIES FIXTURES_REQUIRED text
+    PASS_REGULAR_EXPRESSION "2936 glyphs compared with Ghostscript: 0 differ")
+  add_test(NAME tour_ghostscript COMMAND ${PYTHON3} ${CMAKE_SOURCE_DIR}/tests/compare_with_ghostscript.py
+    $<TARGET_FILE:minipdf> ${CMAKE_BINARY_DIR}/sample-tour.pdf)
+  set_tests_properties(tour_ghostscript PROPERTIES FIXTURES_REQUIRED sample
+    PASS_REGULAR_EXPRESSION "5073 glyphs compared with Ghostscript: 0 differ")
+  add_test(NAME composite_ghostscript COMMAND ${PYTHON3} ${CMAKE_SOURCE_DIR}/tests/compare_with_ghostscript.py
+    $<TARGET_FILE:minipdf> ${CMAKE_BINARY_DIR}/sample-composite.pdf)
+  set_tests_properties(composite_ghostscript PROPERTIES FIXTURES_REQUIRED composite
+    PASS_REGULAR_EXPRESSION "2202 glyphs compared with Ghostscript: 0 differ.* 9 compared by text and start only")
+  add_test(NAME cmaps_ghostscript COMMAND ${PYTHON3} ${CMAKE_SOURCE_DIR}/tests/compare_with_ghostscript.py
+    $<TARGET_FILE:minipdf> ${CMAKE_BINARY_DIR}/sample-cmaps.pdf)
+  set_tests_properties(cmaps_ghostscript PROPERTIES FIXTURES_REQUIRED cmaps
+    PASS_REGULAR_EXPRESSION "1413 glyphs compared with Ghostscript: 0 differ.* 18 strings of vertical writing compared")
+  # The bytes that are no code: Ghostscript passes over as many as minipdf,
+  # so that everything after them is where it was.
+  add_test(NAME badcode_ghostscript COMMAND ${PYTHON3} ${CMAKE_SOURCE_DIR}/tests/compare_with_ghostscript.py
+    $<TARGET_FILE:minipdf> ${CMAKE_BINARY_DIR}/broken-badcode.pdf)
+  set_tests_properties(badcode_ghostscript PROPERTIES FIXTURES_REQUIRED broken_badcode
+    PASS_REGULAR_EXPRESSION "1413 glyphs compared with Ghostscript: 0 differ.* 30 places where both pass over bytes that are no code")
+  # Where the ink of a glyph written down the page is, against Ghostscript's
+  # drawing: its text output has only the text position.
+  add_test(NAME vertical_ghostscript COMMAND ${PYTHON3} ${CMAKE_SOURCE_DIR}/tests/vertical_with_ghostscript.py
+    $<TARGET_FILE:minipdf>)
+  set_tests_properties(vertical_ghostscript PROPERTIES
+    PASS_REGULAR_EXPRESSION "vertical writing puts its ink where Ghostscript does")
+  # Word spacing and two-byte codes, against Ghostscript's drawing: its text
+  # output, which the comparison above reads, gets this one wrong.
+  add_test(NAME composite_word_spacing_ghostscript COMMAND ${PYTHON3} ${CMAKE_SOURCE_DIR}/tests/word_spacing_with_ghostscript.py
+    $<TARGET_FILE:minipdf>)
+  set_tests_properties(composite_word_spacing_ghostscript PROPERTIES
+    PASS_REGULAR_EXPRESSION "word spacing leaves two-byte codes alone in both")
+  add_test(NAME font_tables_ghostscript COMMAND ${PYTHON3} ${CMAKE_SOURCE_DIR}/scripts/make_font_tables.py --check
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+endif()
+
+# And packed objects around content that is not Flate.
+add_test(NAME filters_write_packed COMMAND mkpdf --packed --filters a85,lzw tour ${CMAKE_BINARY_DIR}/filters-packed.pdf)
+set_tests_properties(filters_write_packed PROPERTIES FIXTURES_SETUP filters_packed)
+add_test(NAME filters_read_packed COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/filters-packed.pdf -e "info; dump; last; text")
+set_tests_properties(filters_read_packed PROPERTIES FIXTURES_REQUIRED filters_packed
+  PASS_REGULAR_EXPRESSION "15 of them packed in object streams.*packed with ASCII85Decode, LZWDecode.*text       38 runs, 976 glyphs.*page 4")
+
+# Packed content that is cut short or overwritten part way is shown as far as
+# it unpacks, with the reason; overwritten from the start, the page fails.
+add_test(NAME broken_write_shortdata COMMAND mkpdf --filters a85,lzw broken shortdata ${CMAKE_BINARY_DIR}/broken-shortdata.pdf)
+set_tests_properties(broken_write_shortdata PROPERTIES FIXTURES_SETUP broken_shortdata)
+add_test(NAME broken_read_shortdata COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/broken-shortdata.pdf -e "page 2; dump; text")
+set_tests_properties(broken_read_shortdata PROPERTIES FIXTURES_REQUIRED broken_shortdata
+  PASS_REGULAR_EXPRESSION "the page is damaged: its ASCII85 data is damaged [0-9]+ bytes in \\(the data ends before its end marker\\).*Text operators")
+add_test(NAME broken_write_baddata COMMAND mkpdf --filters lzw broken baddata ${CMAKE_BINARY_DIR}/broken-baddata.pdf)
+set_tests_properties(broken_write_baddata PROPERTIES FIXTURES_SETUP broken_baddata)
+add_test(NAME broken_read_baddata COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/broken-baddata.pdf -e "page 2; dump; text")
+set_tests_properties(broken_read_baddata PROPERTIES FIXTURES_REQUIRED broken_baddata
+  PASS_REGULAR_EXPRESSION "the page is damaged: its LZW data is damaged 386 bytes in \\(a code for a sequence that has not been defined\\).*Text operators")
+add_test(NAME broken_write_nodata COMMAND mkpdf --filters hex,rl broken nodata ${CMAKE_BINARY_DIR}/broken-nodata.pdf)
+set_tests_properties(broken_write_nodata PROPERTIES FIXTURES_SETUP broken_nodata)
+add_exit_1_test(nodata "page 1; text; page 2; text"
+  "^minipdf: text: page 2 cannot be shown: its content cannot be unpacked: its ASCIIHex data is damaged 0 bytes in (a character that is not a hexadecimal digit)")
 
 set_tests_properties(sample_write PROPERTIES FIXTURES_SETUP sample)
 set_tests_properties(sample_read PROPERTIES FIXTURES_REQUIRED sample

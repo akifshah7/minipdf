@@ -1,100 +1,55 @@
 #include "font/metrics.h"
 
+#include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <string>
+#include <unordered_map>
+
+#include "font/glyphnames.h"
 
 namespace minipdf::font {
 
 namespace {
 
-// Advance widths for U+0020..U+007E, in the order of the Adobe font metrics
-// files for the standard fonts.
-const uint16_t kHelvetica[95] = {
-    278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278,  // space .. /
-    556, 556, 556, 556, 556, 556, 556, 556, 556, 556,                                // 0 .. 9
-    278, 278, 584, 584, 584, 556, 1015,                                              // : .. @
-    667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833,                 // A .. M
-    722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611,                 // N .. Z
-    278, 278, 278, 469, 556, 333,                                                    // [ .. `
-    556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833,                 // a .. m
-    556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500,                 // n .. z
-    334, 260, 334, 584};                                                             // { .. ~
+#include "font/metrics_data.inc"
 
-const uint16_t kHelveticaBold[95] = {
-    278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278, 278,
-    556, 556, 556, 556, 556, 556, 556, 556, 556, 556,
-    333, 333, 584, 584, 584, 611, 975,
-    722, 722, 722, 722, 667, 611, 778, 722, 278, 556, 722, 611, 833,
-    722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611,
-    333, 278, 333, 584, 556, 333,
-    556, 611, 556, 611, 556, 333, 611, 611, 278, 278, 556, 278, 889,
-    611, 611, 611, 611, 389, 556, 333, 611, 556, 778, 556, 556, 500,
-    389, 280, 389, 584};
+// A font's glyph names, in order, with their widths beside them.
+struct Table {
+    const char* const* names = nullptr;
+    const uint16_t* widths = nullptr;
+    size_t count = 0;
+    double missing = 0;
+};
 
-const uint16_t kTimes[95] = {
-    250, 333, 408, 500, 500, 833, 778, 180, 333, 333, 500, 564, 250, 333, 250, 278,
-    500, 500, 500, 500, 500, 500, 500, 500, 500, 500,
-    278, 278, 564, 564, 564, 444, 921,
-    722, 667, 667, 722, 611, 556, 722, 722, 333, 389, 722, 611, 889,
-    722, 722, 556, 722, 667, 556, 611, 722, 722, 944, 722, 722, 611,
-    333, 278, 333, 469, 500, 333,
-    444, 500, 444, 500, 444, 333, 500, 500, 278, 278, 500, 278, 778,
-    500, 500, 500, 500, 333, 389, 278, 500, 500, 722, 500, 500, 444,
-    480, 200, 480, 541};
-
-const uint16_t kTimesBold[95] = {
-    250, 333, 555, 500, 500, 1000, 833, 278, 333, 333, 500, 570, 250, 333, 250, 278,
-    500, 500, 500, 500, 500, 500, 500, 500, 500, 500,
-    333, 333, 570, 570, 570, 500, 930,
-    722, 667, 722, 722, 667, 611, 778, 778, 389, 500, 778, 667, 944,
-    722, 778, 611, 778, 722, 556, 667, 722, 722, 1000, 722, 722, 667,
-    333, 278, 333, 581, 500, 333,
-    500, 556, 444, 556, 444, 333, 500, 556, 278, 333, 556, 278, 833,
-    556, 500, 556, 556, 444, 389, 333, 556, 500, 722, 500, 500, 444,
-    394, 220, 394, 520};
-
-const uint16_t kTimesItalic[95] = {
-    250, 333, 420, 500, 500, 833, 778, 214, 333, 333, 500, 675, 250, 333, 250, 278,
-    500, 500, 500, 500, 500, 500, 500, 500, 500, 500,
-    333, 333, 675, 675, 675, 500, 920,
-    611, 611, 667, 722, 611, 611, 722, 722, 333, 444, 667, 556, 833,
-    667, 722, 611, 722, 611, 500, 556, 722, 611, 833, 611, 556, 556,
-    389, 278, 389, 422, 500, 333,
-    500, 500, 444, 500, 444, 278, 500, 500, 278, 278, 444, 278, 722,
-    500, 500, 500, 500, 389, 389, 278, 500, 444, 667, 444, 444, 389,
-    400, 275, 400, 541};
-
-const uint16_t kTimesBoldItalic[95] = {
-    250, 389, 555, 500, 500, 833, 778, 278, 333, 333, 500, 570, 250, 333, 250, 278,
-    500, 500, 500, 500, 500, 500, 500, 500, 500, 500,
-    333, 333, 570, 570, 570, 500, 832,
-    667, 667, 667, 722, 667, 667, 722, 778, 389, 500, 667, 611, 889,
-    722, 722, 611, 722, 667, 556, 611, 722, 667, 889, 667, 611, 611,
-    333, 278, 333, 570, 500, 333,
-    500, 500, 444, 500, 444, 333, 500, 556, 278, 278, 500, 278, 778,
-    556, 500, 500, 500, 389, 389, 278, 556, 444, 667, 500, 444, 389,
-    348, 220, 348, 570};
-
-const uint16_t* asciiTable(StandardFont f) {
+Table tableOf(StandardFont f) {
     switch (f) {
-        case StandardFont::Helvetica: return kHelvetica;
-        case StandardFont::HelveticaBold: return kHelveticaBold;
-        case StandardFont::Times: return kTimes;
-        case StandardFont::TimesBold: return kTimesBold;
-        case StandardFont::TimesItalic: return kTimesItalic;
-        case StandardFont::TimesBoldItalic: return kTimesBoldItalic;
-        default: return nullptr;
+        case StandardFont::Symbol:
+            return {kSymbolGlyphs, kSymbolWidths, std::size(kSymbolGlyphs), static_cast<double>(kSymbolMissing)};
+        case StandardFont::ZapfDingbats:
+            return {kDingbatGlyphs, kDingbatWidths, std::size(kDingbatGlyphs), static_cast<double>(kDingbatMissing)};
+        case StandardFont::None:
+        case StandardFont::Courier:
+            return {};
+        default: {
+            const size_t row = static_cast<size_t>(f) - static_cast<size_t>(StandardFont::Helvetica);
+            return {kLatinGlyphs, kLatinWidths[row], std::size(kLatinGlyphs), static_cast<double>(kLatinMissing[row])};
+        }
     }
 }
 
-bool isTimes(StandardFont f) {
-    return f == StandardFont::Times || f == StandardFont::TimesBold || f == StandardFont::TimesItalic ||
-           f == StandardFont::TimesBoldItalic;
+// For each character, the name of a glyph of the text fonts that draws it.
+const std::unordered_map<char32_t, const char*>& latinGlyphByCharacter() {
+    static const std::unordered_map<char32_t, const char*> map = [] {
+        std::unordered_map<char32_t, const char*> m;
+        for (const char* name : kLatinGlyphs) {
+            const char32_t unicode = glyphUnicode(name);
+            if (unicode != 0) m.emplace(unicode, name);   // the first name in order stays
+        }
+        return m;
+    }();
+    return map;
 }
-
-// The unaccented letter for U+00C0..U+00FF; an accented letter is as wide as
-// its base letter in the standard fonts. '?' where there is none.
-const char kLatin1Base[65] = "AAAAAA?CEEEEIIII?NOOOOO?OUUUUY??aaaaaa?ceeeeiiii?nooooo?ouuuuy?y";
 
 }  // namespace
 
@@ -109,7 +64,8 @@ StandardFont findStandardFont(std::string_view baseFont) {
     auto startsWith = [&](const char* prefix) { return key.rfind(prefix, 0) == 0; };
 
     if (startsWith("helvetica") || startsWith("arial")) {
-        return bold ? StandardFont::HelveticaBold : StandardFont::Helvetica;
+        if (bold) return italic ? StandardFont::HelveticaBoldOblique : StandardFont::HelveticaBold;
+        return italic ? StandardFont::HelveticaOblique : StandardFont::Helvetica;
     }
     if (startsWith("times")) {
         if (bold) return italic ? StandardFont::TimesBoldItalic : StandardFont::TimesBold;
@@ -125,6 +81,8 @@ const char* standardFontName(StandardFont f) {
     switch (f) {
         case StandardFont::Helvetica: return "Helvetica";
         case StandardFont::HelveticaBold: return "Helvetica-Bold";
+        case StandardFont::HelveticaOblique: return "Helvetica-Oblique";
+        case StandardFont::HelveticaBoldOblique: return "Helvetica-BoldOblique";
         case StandardFont::Times: return "Times-Roman";
         case StandardFont::TimesBold: return "Times-Bold";
         case StandardFont::TimesItalic: return "Times-Italic";
@@ -136,26 +94,47 @@ const char* standardFontName(StandardFont f) {
     }
 }
 
-double standardWidth(StandardFont f, char32_t u) {
-    if (f == StandardFont::Courier) return 600;
-    const uint16_t* table = asciiTable(f);
-    if (!table) table = kHelvetica;
-    const bool times = isTimes(f);
+bool isSymbolic(StandardFont f) { return f == StandardFont::Symbol || f == StandardFont::ZapfDingbats; }
 
-    if (u >= 0x20 && u <= 0x7E) return table[u - 0x20];
-    if (u >= 0xC0 && u <= 0xFF && kLatin1Base[u - 0xC0] != '?') return table[kLatin1Base[u - 0xC0] - 0x20];
-    switch (u) {
-        case 0x00A0: return table[0];                          // no-break space
-        case 0x00AD: return table['-' - 0x20];                 // soft hyphen
-        case 0x2018: case 0x2019: case 0x201A: return times ? 333 : 222;  // single quotes
-        case 0x201C: case 0x201D: case 0x201E: return times ? 444 : 333;  // double quotes
-        case 0x2013: return times ? 500 : 556;                 // en dash
-        case 0x2014: return 1000;                              // em dash
-        case 0x2026: return 1000;                              // ellipsis
-        case 0x2022: return 350;                               // bullet
-        case 0xFB01: case 0xFB02: return times ? 556 : 500;    // fi, fl
-        default: return table['n' - 0x20];  // not in this table yet
+double standardGlyphWidth(StandardFont f, std::string_view glyphName) {
+    if (f == StandardFont::Courier) {
+        // Courier has the glyphs of the other text fonts, all of one width.
+        const auto* end = std::end(kLatinGlyphs);
+        const auto* found = std::lower_bound(std::begin(kLatinGlyphs), end, glyphName,
+                                             [](const char* name, std::string_view n) { return name < n; });
+        return found != end && *found == glyphName ? 600 : -1;
     }
+    const Table table = tableOf(f);
+    const char* const* end = table.names + table.count;
+    const char* const* found = std::lower_bound(table.names, end, glyphName,
+                                                [](const char* name, std::string_view n) { return name < n; });
+    if (found == end || *found != glyphName) return -1;
+    return table.widths[found - table.names];
+}
+
+const char* standardGlyphName(char32_t unicode) {
+    const auto& names = latinGlyphByCharacter();
+    const auto found = names.find(unicode);
+    return found != names.end() ? found->second : nullptr;
+}
+
+double standardMissingWidth(StandardFont f) { return f == StandardFont::Courier ? 600 : tableOf(f).missing; }
+
+double standardWidth(StandardFont f, char32_t u) {
+    if (f == StandardFont::None) f = StandardFont::Helvetica;
+    if (f == StandardFont::Courier) return 600;
+    if (u == 0x00A0) u = ' ';   // the fonts have no glyphs of their own for these two
+    if (u == 0x00AD) u = '-';
+    if (!isSymbolic(f)) {
+        const auto& names = latinGlyphByCharacter();
+        const auto found = names.find(u);
+        return found != names.end() ? standardGlyphWidth(f, found->second) : standardMissingWidth(f);
+    }
+    const Table table = tableOf(f);
+    for (size_t i = 0; i < table.count; ++i) {
+        if (glyphUnicode(table.names[i]) == u) return table.widths[i];
+    }
+    return table.missing;
 }
 
 }  // namespace minipdf::font

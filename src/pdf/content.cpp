@@ -15,6 +15,8 @@ namespace {
 const size_t kMaxOperands = 4096;
 const size_t kMaxStateDepth = 256;
 const size_t kMaxWarnings = 20;
+// Each clipping shape costs a mask the size of the page when it is drawn.
+const size_t kMaxTextClips = 64;
 
 // Operators are at most three characters; packing them into an integer lets
 // the interpreter switch on them.
@@ -41,7 +43,9 @@ uint8_t toByte(double v) {
 // part of it.
 struct State {
     Matrix ctm;
-    Color fill;
+    Color fill, stroke;
+    double lineWidth = 1;
+    int clip = -1;  // an entry of DisplayList::clips
     std::shared_ptr<const Font> font;
     std::string fontName;
     double size = 0;
@@ -69,6 +73,20 @@ public:
             if (t.text == "BI") skipInlineImage(lexer);
             else execute(t.text);
             operands_.clear();
+        }
+        for (const auto& [name, count] : unmapped_) {
+            const std::string message = nameOf(name, *out_.fonts[name]) + ": " + std::to_string(count) +
+                                        (count == 1 ? " character on this page is" : " characters on this page are") +
+                                        " not in its /ToUnicode map: shown as boxes, and their text cannot be read";
+            warn(message);
+            if (out_.fontTrouble.empty()) out_.fontTrouble = message;
+        }
+        for (const auto& [name, skipped] : skipped_) {
+            const std::string message = nameOf(name, *out_.fonts[name]) + ": " + std::to_string(skipped.count) +
+                                        (skipped.count == 1 ? " code on this page is" : " codes on this page are") +
+                                        " not in its CMap (the first is <" + skipped.first + ">); skipped";
+            warn(message);
+            if (out_.fontTrouble.empty()) out_.fontTrouble = message;
         }
     }
 
@@ -116,7 +134,8 @@ private:
                 if (numbers(v, 6, name)) s_.ctm = Matrix{v[0], v[1], v[2], v[3], v[4], v[5]}.then(s_.ctm);
                 break;
 
-            // Fill colour. Stroke colour is read and dropped until shapes are drawn.
+            // Fill colour, and the stroke colour and line width that outlined
+            // text is drawn with.
             case op("g"):
                 if (numbers(v, 1, name)) s_.fill = {toByte(v[0]), toByte(v[0]), toByte(v[0])};
                 break;
@@ -127,9 +146,24 @@ private:
                 if (numbers(v, 4, name)) s_.fill = cmyk(v);
                 break;
             case op("sc"): case op("scn"):
-                setFillFromComponents();
+                setFromComponents(s_.fill);
                 break;
-            case op("G"): case op("RG"): case op("K"): case op("SC"): case op("SCN"): case op("cs"): case op("CS"):
+            case op("G"):
+                if (numbers(v, 1, name)) s_.stroke = {toByte(v[0]), toByte(v[0]), toByte(v[0])};
+                break;
+            case op("RG"):
+                if (numbers(v, 3, name)) s_.stroke = {toByte(v[0]), toByte(v[1]), toByte(v[2])};
+                break;
+            case op("K"):
+                if (numbers(v, 4, name)) s_.stroke = cmyk(v);
+                break;
+            case op("SC"): case op("SCN"):
+                setFromComponents(s_.stroke);
+                break;
+            case op("w"):
+                if (numbers(v, 1, name) && v[0] >= 0) s_.lineWidth = v[0];
+                break;
+            case op("cs"): case op("CS"):
                 break;
 
             // Text state.
@@ -137,6 +171,7 @@ private:
                 tm_ = tlm_ = Matrix{};
                 break;
             case op("ET"):
+                endText();
                 break;
             case op("Tf"):
                 setFont(name);
@@ -215,7 +250,7 @@ private:
             // Path building, line style, marked content and the like: nothing
             // to do until shapes are drawn.
             case op("m"): case op("l"): case op("c"): case op("v"): case op("y"): case op("h"): case op("re"):
-            case op("n"): case op("w"): case op("J"): case op("j"): case op("M"): case op("d"): case op("ri"):
+            case op("n"): case op("J"): case op("j"): case op("M"): case op("d"): case op("ri"):
             case op("i"): case op("gs"): case op("BMC"): case op("BDC"): case op("EMC"): case op("MP"):
             case op("DP"): case op("BX"): case op("EX"): case op("d0"): case op("d1"):
                 break;
@@ -232,18 +267,36 @@ private:
                 toByte((1 - std::clamp(v[2], 0.0, 1.0)) * k)};
     }
 
-    // sc/scn give components in the current colour space. Colour spaces are
-    // not tracked yet; the number of components tells grey, RGB and CMYK apart.
-    void setFillFromComponents() {
+    // sc/scn and SC/SCN give components in the current colour space. Colour
+    // spaces are not tracked yet; the number of components tells grey, RGB
+    // and CMYK apart.
+    void setFromComponents(Color& color) {
         double v[4];
         size_t n = 0;
         for (const Token& t : operands_) {
             if (!t.isNumber() || n == 4) return;  // a pattern name, or not a device colour
             v[n++] = t.r;
         }
-        if (n == 1) s_.fill = {toByte(v[0]), toByte(v[0]), toByte(v[0])};
-        else if (n == 3) s_.fill = {toByte(v[0]), toByte(v[1]), toByte(v[2])};
-        else if (n == 4) s_.fill = cmyk(v);
+        if (n == 1) color = {toByte(v[0]), toByte(v[0]), toByte(v[0])};
+        else if (n == 3) color = {toByte(v[0]), toByte(v[1]), toByte(v[2])};
+        else if (n == 4) color = cmyk(v);
+    }
+
+    // At ET the glyphs shown in the clipping render modes since BT become
+    // the shape that what follows is clipped to, within the shape before.
+    void endText() {
+        if (clipRuns_.empty()) return;
+        if (out_.list.clips.size() >= kMaxTextClips) {
+            if (out_.list.clips.size() == kMaxTextClips && !warnedClips_) {
+                warn("more text is used as a clipping shape than minipdf keeps; the rest is not clipped to");
+                warnedClips_ = true;
+            }
+            clipRuns_.clear();
+            return;
+        }
+        out_.list.clips.push_back({s_.clip, std::move(clipRuns_)});
+        clipRuns_.clear();
+        s_.clip = static_cast<int>(out_.list.clips.size()) - 1;
     }
 
     void setFont(std::string_view name) {
@@ -268,8 +321,19 @@ private:
             s_.font = nullptr;
         } else {
             s_.font = doc_.font(entry);
+            // What is wrong with the font itself is said once, on each page that uses it.
+            for (const std::string& problem : s_.font->problems) {
+                const std::string message = nameOf(fontName, *s_.font) + " " + problem;
+                warn(message);
+                const bool type0 = s_.font->subtype.compare(0, 5, "Type0") == 0;
+                if (type0 && out_.fontTrouble.empty()) out_.fontTrouble = message;
+            }
         }
         out_.fonts[fontName] = s_.font;
+    }
+
+    static std::string nameOf(const std::string& resource, const Font& font) {
+        return "font /" + resource + (font.baseFont.empty() ? "" : " (" + font.baseFont + ")");
     }
 
     void moveLine(double tx, double ty) {
@@ -302,7 +366,11 @@ private:
         run.fontName = s_.fontName;
         run.size = s_.size;
         run.color = s_.fill;
+        run.stroke = s_.stroke;
+        run.lineWidth = s_.lineWidth * std::sqrt(std::fabs(s_.ctm.a * s_.ctm.d - s_.ctm.b * s_.ctm.c));
         run.renderMode = s_.renderMode;
+        run.clip = s_.clip;
+        run.vertical = s_.font->vertical;
         const Matrix em = Matrix{s_.size * s_.hScale, 0, 0, s_.size, 0, 0}.then(tm_).then(s_.ctm);
         run.a = em.a;
         run.b = em.b;
@@ -315,31 +383,69 @@ private:
             if (t.isString()) {
                 showString(Lexer::stringBytes(t, scratch_), run);
             } else if (t.isNumber() && name == "TJ") {
-                advance(-t.r / 1000 * s_.size * s_.hScale);
+                // Taken off the position along the line; scaling is for lines that run across.
+                if (run.vertical) advanceDown(-t.r / 1000 * s_.size);
+                else advance(-t.r / 1000 * s_.size * s_.hScale);
             }
         }
-        if (!run.glyphs.empty()) out_.list.runs.push_back(std::move(run));
+        if (run.glyphs.empty()) return;
+        if (run.renderMode >= 4) clipRuns_.push_back(run);
+        out_.list.runs.push_back(std::move(run));
     }
 
     void showString(std::string_view bytes, TextRun& run) {
         const Font& font = *s_.font;
-        for (char ch : bytes) {
-            const uint8_t code = static_cast<uint8_t>(ch);
-            // The glyph origin is (0, rise) in text space.
-            const Point origin = s_.ctm.apply(tm_.apply({0, s_.rise}));
+        for (size_t at = 0; at < bytes.size();) {
+            const Font::Code code = font.read(bytes, at);
+            if (!code.valid) {
+                // Bytes that are no code of the font's CMap, or a code it
+                // gives no CID: nothing is shown and the position stays, and
+                // `code.bytes` is how many to pass over to be in step again.
+                Skipped& skipped = skipped_[s_.fontName];
+                if (skipped.count++ == 0) {
+                    static const char* const digits = "0123456789ABCDEF";
+                    for (int i = 0; i < code.bytes; ++i) {
+                        const uint8_t byte = static_cast<uint8_t>(bytes[at + static_cast<size_t>(i)]);
+                        skipped.first += digits[byte >> 4];
+                        skipped.first += digits[byte & 15];
+                    }
+                }
+                at += static_cast<size_t>(code.bytes);
+                continue;
+            }
+            at += static_cast<size_t>(code.bytes);
+
             Glyph g;
+            g.width = font.widthOf(code.cid);
+            g.code = code.code;
+            g.codeBytes = static_cast<uint8_t>(code.bytes);
+            g.unicode = font.shapeOf(code.code, code.bytes);
+            // Word spacing is for the one-byte code 32 only: a longer code
+            // is never a space to it, whatever its number or its meaning.
+            const double spacing = s_.charSpace + (code.bytes == 1 && code.code == 32 ? s_.wordSpace : 0);
+            if (s_.size != 0) g.spacing = static_cast<float>(spacing / s_.size * 1000);
+            // The glyph origin is (0, rise) in text space; in vertical
+            // writing the text position is at the top of the glyph instead.
+            Point origin{0, s_.rise};
+            if (run.vertical) {
+                const Font::Vertical v = font.verticalOf(code.cid);
+                g.advance = v.advance;
+                g.vx = v.vx;
+                g.vy = v.vy;
+                origin.x -= v.vx / 1000.0 * s_.size * s_.hScale;
+                origin.y -= v.vy / 1000.0 * s_.size;
+            }
+            origin = s_.ctm.apply(tm_.apply(origin));
             g.x = origin.x;
             g.y = origin.y;
-            g.width = font.width[code];
-            g.code = code;
-            g.unicode = font.unicode[code];
             run.glyphs.push_back(g);
             ++out_.glyphs;
             if (g.unicode != ' ' && !font::builtinHasGlyph(g.unicode)) ++out_.glyphsWithoutShape;
+            // A composite font whose map has other codes but not this one.
+            if (font.composite && font.toUnicode && g.unicode == 0) ++unmapped_[s_.fontName];
 
-            double tx = g.width / 1000.0 * s_.size + s_.charSpace;
-            if (code == 32) tx += s_.wordSpace;
-            advance(tx * s_.hScale);
+            if (run.vertical) advanceDown(g.advance / 1000.0 * s_.size + spacing);
+            else advance((g.width / 1000.0 * s_.size + spacing) * s_.hScale);
         }
     }
 
@@ -347,6 +453,12 @@ private:
     void advance(double tx) {
         tm_.e += tx * tm_.a;
         tm_.f += tx * tm_.b;
+    }
+
+    // The same along the y axis of the text, for vertical writing: negative is down.
+    void advanceDown(double ty) {
+        tm_.e += ty * tm_.c;
+        tm_.f += ty * tm_.d;
     }
 
     void countXObject() {
@@ -393,8 +505,18 @@ private:
     size_t unbalanced_ = 0;  // q operators beyond the depth limit
     State s_;
     Matrix tm_, tlm_;
+    std::vector<TextRun> clipRuns_;  // shown in a clipping mode since BT
+    bool warnedClips_ = false;
     std::string scratch_;
     bool warnedNoFont_ = false;
+    // By font resource name: codes a composite font's /ToUnicode map does
+    // not have, and bytes that are no code of its CMap.
+    std::map<std::string, size_t> unmapped_;
+    struct Skipped {
+        size_t count = 0;
+        std::string first;   // the first of them, in hexadecimal
+    };
+    std::map<std::string, Skipped> skipped_;
 };
 
 }  // namespace
@@ -411,6 +533,7 @@ PageContent interpretPage(Document& doc, int pageIndex) {
         out.streams = data.streams;
         out.bytes = data.bytes.size();
         out.storedBytes = data.storedBytes;
+        out.filters = data.filters;
         if (!data.problems.empty()) out.damage = data.problems.front();
         for (const std::string& problem : data.problems) out.warnings.push_back("the page is damaged: " + problem);
         Interpreter interpreter(doc, doc.page(pageIndex), out);

@@ -7,6 +7,7 @@
 
 #include "deflate.h"
 #include "font/metrics.h"
+#include "pdf/encoding.h"
 
 namespace pdfwriter {
 
@@ -51,13 +52,14 @@ int RawPdf::add(std::string body) {
 }
 
 int RawPdf::addStream(const std::string& dictEntries, const std::string& data, bool flate) {
-    if (!flate) {
-        return add("<< /Length " + std::to_string(data.size()) + " " + dictEntries + " >>\nstream\n" + data +
-                   "\nendstream");
-    }
-    const std::string packed = deflate(data);
-    return add("<< /Length " + std::to_string(packed.size()) + " /Filter /FlateDecode " + dictEntries +
-               " >>\nstream\n" + packed + "\nendstream");
+    return addStream(dictEntries, data, flate ? std::vector<Filter>{Filter::Kind::Flate} : std::vector<Filter>());
+}
+
+int RawPdf::addStream(const std::string& dictEntries, const std::string& data, const std::vector<Filter>& filters) {
+    const PackedStream packed = pack(data, filters);
+    return add("<< /Length " + std::to_string(packed.data.size()) + " " +
+               (packed.entries.empty() ? std::string() : packed.entries + " ") + dictEntries + " >>\nstream\n" +
+               packed.data + "\nendstream");
 }
 
 namespace {
@@ -66,10 +68,10 @@ bool isStream(const std::string& body) {
     return body.size() >= 9 && body.compare(body.size() - 9, 9, "endstream") == 0;
 }
 
-std::string streamObject(const std::string& dictEntries, const std::string& data, bool flate) {
-    const std::string stored = flate ? deflate(data) : data;
-    return "<< " + dictEntries + (flate ? " /Filter /FlateDecode" : "") + " /Length " + std::to_string(stored.size()) +
-           " >>\nstream\n" + stored + "\nendstream";
+std::string streamObject(const std::string& dictEntries, const std::string& data, const std::vector<Filter>& filters) {
+    const PackedStream packed = pack(data, filters);
+    return "<< " + dictEntries + (packed.entries.empty() ? std::string() : " " + packed.entries) + " /Length " +
+           std::to_string(packed.data.size()) + " >>\nstream\n" + packed.data + "\nendstream";
 }
 
 }  // namespace
@@ -101,6 +103,16 @@ std::string RawPdf::build(int root, const std::string& trailerEntries, const Lay
         size_t first = 0, second = 0;
     };
     std::string out = "%PDF-1.5\n%\xE2\xE3\xCF\xD3\n";
+    // The cross-reference stream gets a PNG predictor before Flate, as most
+    // programs write it: each row as its difference from the row above
+    // ("Up"), which is what makes the offsets compress.
+    const size_t rowSize = 7;
+    std::vector<Filter> objectFilters = layout.structureFilters, xrefFilters = layout.structureFilters;
+    if (layout.structureFilters.empty() && layout.compressStructure) {
+        objectFilters = xrefFilters = {Filter::Kind::Flate};
+        xrefFilters[0].predictor = 12;
+        xrefFilters[0].columns = static_cast<int>(rowSize);
+    }
     std::vector<Place> places(bodies_.size() + 1);
     auto write = [&](size_t number, const std::string& body) {
         if (places.size() <= number) places.resize(number + 1);
@@ -121,7 +133,7 @@ std::string RawPdf::build(int root, const std::string& trailerEntries, const Lay
         }
         write(stream, streamObject("/Type /ObjStm /N " + std::to_string(waiting.size()) + " /First " +
                                        std::to_string(index.size()),
-                                   index + objects, layout.compressStructure));
+                                   index + objects, objectFilters));
         waiting.clear();
     };
     for (size_t number = 1; number <= bodies_.size(); ++number) {
@@ -141,7 +153,6 @@ std::string RawPdf::build(int root, const std::string& trailerEntries, const Lay
     places.resize(xrefNumber + 1);
     places[xrefNumber] = {1, xrefOffset, 0};
     places[0] = {0, 0, 65535};
-    const size_t rowSize = 7;
     std::string rows;
     for (const Place& place : places) {
         const size_t first = place.kind == 1 ? place.first + static_cast<size_t>(layout.offsetError) : place.first;
@@ -150,23 +161,9 @@ std::string RawPdf::build(int root, const std::string& trailerEntries, const Lay
         rows += static_cast<char>(place.second >> 8);
         rows += static_cast<char>(place.second);
     }
-    std::string entries = "/Type /XRef /Size " + std::to_string(places.size()) + " /W [1 4 2] /Root " +
-                          std::to_string(root) + " 0 R " + trailerEntries;
-    if (layout.compressStructure) {
-        // Each row as its difference from the row above (PNG predictor "Up"),
-        // which is what makes the offsets compress.
-        std::string predicted;
-        for (size_t at = 0; at < rows.size(); at += rowSize) {
-            predicted += static_cast<char>(2);
-            for (size_t i = 0; i < rowSize; ++i) {
-                const int above = at >= rowSize ? static_cast<unsigned char>(rows[at - rowSize + i]) : 0;
-                predicted += static_cast<char>(static_cast<unsigned char>(rows[at + i]) - above);
-            }
-        }
-        rows = predicted;
-        entries += " /DecodeParms << /Predictor 12 /Columns " + std::to_string(rowSize) + " >>";
-    }
-    out += std::to_string(xrefNumber) + " 0 obj\n" + streamObject(entries, rows, layout.compressStructure) +
+    const std::string entries = "/Type /XRef /Size " + std::to_string(places.size()) + " /W [1 4 2] /Root " +
+                                std::to_string(root) + " 0 R " + trailerEntries;
+    out += std::to_string(xrefNumber) + " 0 obj\n" + streamObject(entries, rows, xrefFilters) +
            "\nendobj\nstartxref\n" + std::to_string(xrefOffset) + "\n%%EOF\n";
     return out;
 }
@@ -216,14 +213,14 @@ std::string blankOut(const std::string& pdf, int number) {
     return out;
 }
 
-std::string corruptStream(const std::string& pdf, int number) {
+std::string corruptStream(const std::string& pdf, int number, bool whole) {
     std::string out = pdf;
     const size_t start = objectStart(pdf, number);
     const size_t data = pdf.find("\nstream\n", start);
     const size_t end = pdf.find("\nendstream\nendobj\n", data);
     if (data == std::string::npos || end == std::string::npos || end > objectEnd(pdf, number)) return out;
     const size_t from = data + 8, size = end - from;
-    for (size_t i = size / 2; i < size; ++i) out[from + i] = static_cast<char>(0xA5 ^ (i * 29));
+    for (size_t i = whole ? 0 : size / 2; i < size; ++i) out[from + i] = static_cast<char>(0xA5 ^ (i * 29));
     return out;
 }
 
@@ -246,7 +243,7 @@ std::string Page::setup() {
         out += color_ + " rg ";
         emittedColor_ = color_;
     }
-    fontName_ = writer_.fontResource(baseFont_);
+    if (fontName_.empty()) fontName_ = writer_.fontResource(baseFont_);
     return out + "BT /" + fontName_ + " " + num(size_) + " Tf ";
 }
 
@@ -254,6 +251,12 @@ Page& Page::font(const std::string& baseFont, double size) {
     baseFont_ = baseFont;
     size_ = size;
     fontName_ = writer_.fontResource(baseFont_);
+    return *this;
+}
+
+Page& Page::fontResource(const std::string& resourceName, double size) {
+    fontName_ = resourceName;
+    size_ = size;
     return *this;
 }
 
@@ -325,9 +328,16 @@ Page& Page::cropBox(double x0, double y0, double x1, double y1) {
 }
 
 double Page::textWidth(const std::string& s) const {
+    // The bytes are codes of the font's encoding; the widths go by glyph name.
     const minipdf::font::StandardFont f = minipdf::font::findStandardFont(baseFont_);
+    const char* const* encoding = minipdf::font::isSymbolic(f) ? minipdf::pdf::builtInEncoding(f)
+                                                               : minipdf::pdf::baseEncoding("WinAnsiEncoding");
     double total = 0;
-    for (char c : s) total += minipdf::font::standardWidth(f, static_cast<unsigned char>(c));
+    for (char c : s) {
+        const char* name = encoding[static_cast<unsigned char>(c)];
+        const double width = name ? minipdf::font::standardGlyphWidth(f, name) : -1;
+        total += width >= 0 ? width : minipdf::font::standardMissingWidth(f);
+    }
     return total / 1000 * size_;
 }
 
@@ -345,12 +355,25 @@ void Writer::setInfo(const std::string& title, const std::string& author) {
 }
 
 std::string Writer::fontResource(const std::string& baseFont) {
-    auto found = std::find(fonts_.begin(), fonts_.end(), baseFont);
+    auto found = std::find_if(fonts_.begin(), fonts_.end(), [&](const FontEntry& f) { return f.baseFont == baseFont; });
     if (found == fonts_.end()) {
-        fonts_.push_back(baseFont);
+        // Symbol and ZapfDingbats have encodings of their own.
+        const bool symbolic = minipdf::font::isSymbolic(minipdf::font::findStandardFont(baseFont));
+        fonts_.push_back({baseFont, "/Subtype /Type1 /BaseFont /" + baseFont + (symbolic ? "" : " /Encoding /WinAnsiEncoding"), "",
+                          false, {}});
         found = fonts_.end() - 1;
     }
     return "F" + std::to_string(found - fonts_.begin() + 1);
+}
+
+std::string Writer::addFont(const std::string& entries, const std::string& toUnicode) {
+    fonts_.push_back({"", entries, toUnicode, false, {}});
+    return "F" + std::to_string(fonts_.size());
+}
+
+std::string Writer::addFont(const CompositeFont& font) {
+    fonts_.push_back({"", "", font.toUnicode, true, font});
+    return "F" + std::to_string(fonts_.size());
 }
 
 std::string Writer::build() const {
@@ -360,8 +383,42 @@ std::string Writer::build() const {
 
     std::string fontEntries;
     for (size_t i = 0; i < fonts_.size(); ++i) {
-        const int font = pdf.add("<< /Type /Font /Subtype /Type1 /BaseFont /" + fonts_[i] +
-                                 " /Encoding /WinAnsiEncoding >>");
+        std::string entries = fonts_[i].entries;
+        if (fonts_[i].composite) {
+            const CompositeFont& f = fonts_[i].parts;
+            entries = "/Subtype /Type0 /BaseFont /" + f.baseFont;
+            if (!f.cmap.empty()) {
+                const std::string system = " /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>";
+                std::string use;
+                if (!f.baseCMap.empty()) {
+                    use = " /UseCMap " + std::to_string(pdf.addStream("/Type /CMap /CMapName /" + f.baseCMapName + system,
+                                                                      f.baseCMap, flate)) + " 0 R";
+                } else if (!f.baseCMapName.empty()) {
+                    use = " /UseCMap /" + f.baseCMapName;
+                }
+                const int cmap = pdf.addStream("/Type /CMap /CMapName /" + f.cmapName + system +
+                                               (f.cmapVertical ? " /WMode 1" : "") + use, f.cmap, flate);
+                entries += " /Encoding " + std::to_string(cmap) + " 0 R";
+            } else if (!f.encoding.empty()) {
+                entries += " /Encoding " + f.encoding;
+            }
+            if (f.descendant) {
+                const int descriptor = pdf.add("<< /Type /FontDescriptor /FontName /" + f.baseFont + " /Flags " +
+                                               std::to_string(f.flags) + " /FontBBox [-200 -250 1200 950] /ItalicAngle " +
+                                               ((f.flags & 64) ? "-12" : "0") + " /Ascent 905 /Descent -212 /CapHeight 716 "
+                                               "/StemV 88" + (f.descriptorEntries.empty() ? "" : " " + f.descriptorEntries) + " >>");
+                const int cidFont = pdf.add("<< /Type /Font /Subtype /" + f.cidSubtype + " /BaseFont /" + f.baseFont +
+                                            " /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> "
+                                            "/FontDescriptor " + std::to_string(descriptor) + " 0 R" +
+                                            (f.cidSubtype == "CIDFontType2" ? " /CIDToGIDMap /Identity" : "") +
+                                            (f.cidEntries.empty() ? "" : " " + f.cidEntries) + " >>");
+                entries += " /DescendantFonts [" + std::to_string(cidFont) + " 0 R]";
+            }
+        }
+        if (!fonts_[i].toUnicode.empty()) {
+            entries += " /ToUnicode " + std::to_string(pdf.addStream("", fonts_[i].toUnicode, flate)) + " 0 R";
+        }
+        const int font = pdf.add("<< /Type /Font " + entries + " >>");
         fontEntries += "/F" + std::to_string(i + 1) + " " + std::to_string(font) + " 0 R ";
     }
     const std::string resources = "<< /Font << " + fontEntries + ">> >>";
@@ -383,6 +440,8 @@ std::string Writer::build() const {
         nodeCount = 0;
     };
 
+    const std::vector<Filter> contentFilters =
+        !filters.empty() ? filters : (flate ? std::vector<Filter>{Filter::Kind::Flate} : std::vector<Filter>());
     for (const auto& page : pages_) {
         const bool grouped = pagesPerNode > 0;
         if (grouped && (node == 0 || nodeCount >= pagesPerNode || page->width_ != nodeW || page->height_ != nodeH)) {
@@ -394,15 +453,24 @@ std::string Writer::build() const {
         }
 
         const int early = pageObjectFirst ? pdf.reserve() : 0;
+        // The content as it is stored: packed, and cut short when asked.
+        std::string data = page->content_;
+        if (!contentFilters.empty() && contentFilters.back().predictor != 1) {
+            const size_t row = std::max<size_t>(1, contentFilters.back().rowBytes());
+            data.append((row - data.size() % row) % row, ' ');
+        }
+        PackedStream stored = pack(data, contentFilters);
+        if (static_cast<int>(&page - pages_.data()) == shortContentPage) stored.data.resize(stored.data.size() / 2);
+        const std::string entries = stored.entries.empty() ? std::string() : " " + stored.entries;
         int content;
         if (indirectLength) {
             const int length = pdf.reserve();
-            const std::string stored = flate ? deflate(page->content_) : page->content_;
-            content = pdf.add("<< /Length " + std::to_string(length) + " 0 R" + (flate ? " /Filter /FlateDecode" : "") +
-                              " >>\nstream\n" + stored + "\nendstream");
-            pdf.define(length, std::to_string(stored.size()));
+            content = pdf.add("<< /Length " + std::to_string(length) + " 0 R" + entries + " >>\nstream\n" + stored.data +
+                              "\nendstream");
+            pdf.define(length, std::to_string(stored.data.size()));
         } else {
-            content = pdf.addStream("", page->content_, flate);
+            content = pdf.add("<< /Length " + std::to_string(stored.data.size()) + entries + "  >>\nstream\n" +
+                              stored.data + "\nendstream");
         }
 
         std::string body = "<< /Type /Page /Parent " + std::to_string(grouped ? node : root) + " 0 R /Contents " +

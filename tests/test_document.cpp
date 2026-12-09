@@ -260,16 +260,16 @@ TEST(document_filter_that_cannot_be_read_is_reported_not_guessed) {
     const int catalog = pdf.add("<< /Type /Catalog /Pages 2 0 R >>");
     pdf.add("<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>");
     pdf.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>");
-    pdf.addStream("/Filter /LZWDecode", "\x80\x0B\x60\x50\x22\x0C\x0C\x85\x01");
+    pdf.addStream("/Filter /JBIG2Decode", "\x80\x0B\x60\x50\x22\x0C\x0C\x85\x01");
     // The same as the second of two filters, after one that can be read.
     pdf.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R >>");
-    pdf.addStream("/Filter [/FlateDecode /ASCII85Decode]", "x\x9c\x03\x00\x00\x00\x00\x01");
+    pdf.addStream("/Filter [/FlateDecode /DCTDecode]", "x\x9c\x03\x00\x00\x00\x00\x01");
     auto doc = Document::fromBytes(pdf.build(catalog));
     CHECK_EQ(doc->pageCount(), 2);
     PageContent c = interpretPage(*doc, 0);
-    CHECK_EQ(c.error, std::string("the data is packed with LZWDecode, which minipdf cannot read yet"));
+    CHECK_EQ(c.error, std::string("the data is packed with JBIG2Decode, which minipdf cannot read yet"));
     CHECK(c.list.runs.empty());
-    CHECK(contains(interpretPage(*doc, 1).error, "packed with ASCII85Decode"));
+    CHECK(contains(interpretPage(*doc, 1).error, "packed with DCTDecode"));
 }
 
 TEST(document_page_tree_loops_end) {

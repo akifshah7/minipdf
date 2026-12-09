@@ -23,6 +23,8 @@ const char* const kScriptHelp =
     "  info               print what was read from the file as a whole\n"
     "  dump               print what was read from the current page\n"
     "  text               print the text of the current page\n"
+    "  glyphs             print every glyph of the current page: where it starts,\n"
+    "                     how far it advances, its size, font, code and text\n"
     "  timing             print how long the file took to open and the current\n"
     "                     page takes to read and draw\n"
     "  wait MS            keep the window up for MS milliseconds\n"
@@ -195,6 +197,9 @@ bool runScript(Session& session, const std::string& script, std::ostream& out, s
         } else if (name == "text") {
             if (pageFailed()) return false;
             out << pdf::extractText(viewer.content(viewer.currentPage())->list);
+        } else if (name == "glyphs") {
+            if (pageFailed()) return false;
+            printPageGlyphs(viewer, viewer.currentPage(), out);
         } else if (name == "timing") {
             if (pageFailed()) return false;
             printTiming(viewer, viewer.currentPage(), out);

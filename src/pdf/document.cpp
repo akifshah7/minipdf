@@ -770,6 +770,35 @@ void Document::addPage(const Object& nodeRef, const Object& node, const Inherite
     pages_.push_back(std::move(page));
 }
 
+namespace {
+
+enum class FilterKind { Unknown, Flate, Lzw, Ascii85, AsciiHex, RunLength };
+
+// A filter by its name or the short form of it.
+FilterKind filterKind(const Object& name) {
+    if (name.isName("FlateDecode") || name.isName("Fl")) return FilterKind::Flate;
+    if (name.isName("LZWDecode") || name.isName("LZW")) return FilterKind::Lzw;
+    if (name.isName("ASCII85Decode") || name.isName("A85")) return FilterKind::Ascii85;
+    if (name.isName("ASCIIHexDecode") || name.isName("AHx")) return FilterKind::AsciiHex;
+    if (name.isName("RunLengthDecode") || name.isName("RL")) return FilterKind::RunLength;
+    return FilterKind::Unknown;
+}
+
+}  // namespace
+
+std::vector<std::string> Document::streamFilters(const Object& object) {
+    std::vector<std::string> names;
+    const Stream* stream = object.asStream();
+    if (!stream) return names;
+    const Object filter = get(stream->dict, "Filter");
+    const size_t count = filter.isArray() ? filter.asArray().size() : (filter.isNull() ? 0 : 1);
+    for (size_t i = 0; i < count; ++i) {
+        const Object name = filter.isArray() ? resolve(filter.asArray()[i]) : filter;
+        names.push_back(name.isName() ? name.asName() : std::string("an unnamed filter"));
+    }
+    return names;
+}
+
 std::string_view Document::streamData(const Object& object, std::string& storage, std::string* problem) {
     const Stream* stream = object.asStream();
     if (!stream) return {};
@@ -782,39 +811,64 @@ std::string_view Document::streamData(const Object& object, std::string& storage
     Object params = get(stream->dict, "DecodeParms");
     if (params.isNull()) params = get(stream->dict, "DP");
     const size_t count = filter.isArray() ? filter.asArray().size() : 1;
+    // What is wrong with the data, from the first filter that met a problem.
+    // The filters after it are still run on what came out, and what they
+    // make of the cut-off end is not a second problem.
     std::string found;
     for (size_t i = 0; i < count; ++i) {
         const Object name = filter.isArray() ? resolve(filter.asArray()[i]) : filter;
         Object settings;
         if (params.isArray()) settings = i < params.asArray().size() ? resolve(params.asArray()[i]) : Object();
         else if (i == 0) settings = params;
+        const Dict& dict = settings.asDict();
 
-        if (!name.isName("FlateDecode") && !name.isName("Fl")) {
+        std::string unpacked;
+        const FilterKind kind = filterKind(name);
+        if (kind == FilterKind::Unknown) {
             throw NotSupported("the data is packed with " + (name.isName() ? name.asName() : std::string("an unnamed filter")) +
                                ", which minipdf cannot read yet");
         }
-        std::string unpacked;
-        const InflateResult result =
-            inflateZlib(reinterpret_cast<const uint8_t*>(data.data()), data.size(), unpacked, kMaxUnpacked);
-        if (!result.complete) {
-            if (found.empty()) {
-                found = "its compressed data is damaged " + std::to_string(result.consumed) + " bytes in (" + result.error + ")";
+        if (kind == FilterKind::Flate) {
+            const InflateResult result =
+                inflateZlib(reinterpret_cast<const uint8_t*>(data.data()), data.size(), unpacked, kMaxUnpacked);
+            if (!result.complete) {
+                if (found.empty()) {
+                    found = "its compressed data is damaged " + std::to_string(result.consumed) + " bytes in (" + result.error + ")";
+                }
+            } else if (result.checksumPresent && !result.checksumOk && found.empty()) {
+                found = "its compressed data does not match its checksum";
             }
-        } else if (result.checksumPresent && !result.checksumOk && found.empty()) {
-            found = "its compressed data does not match its checksum";
+        } else {
+            DecodeResult result;
+            const char* what = "";
+            if (kind == FilterKind::Lzw) {
+                what = "LZW";
+                result = decodeLzw(data, get(dict, "EarlyChange").asInt(1) != 0, unpacked, kMaxUnpacked);
+            } else if (kind == FilterKind::Ascii85) {
+                what = "ASCII85";
+                result = decodeAscii85(data, unpacked, kMaxUnpacked);
+            } else if (kind == FilterKind::AsciiHex) {
+                what = "ASCIIHex";
+                result = decodeAsciiHex(data, unpacked, kMaxUnpacked);
+            } else {
+                what = "run-length";
+                result = decodeRunLength(data, unpacked, kMaxUnpacked);
+            }
+            if (!result.complete && found.empty()) {
+                found = std::string("its ") + what + " data is damaged " + std::to_string(result.consumed) + " bytes in (" +
+                        result.error + ")";
+            }
         }
 
-        PredictorParams predictor;
-        const Dict& dict = settings.asDict();
-        predictor.predictor = static_cast<int>(std::clamp<int64_t>(get(dict, "Predictor").asInt(1), 0, 100));
-        predictor.colors = static_cast<int>(std::clamp<int64_t>(get(dict, "Colors").asInt(1), 0, 1000));
-        predictor.bitsPerComponent = static_cast<int>(std::clamp<int64_t>(get(dict, "BitsPerComponent").asInt(8), 0, 100));
-        predictor.columns = static_cast<int>(std::clamp<int64_t>(get(dict, "Columns").asInt(1), 0, 1 << 30));
-        std::string why;
-        bool notHandled = false;
-        if (!undoPredictor(unpacked, predictor, &why, &notHandled)) {
-            if (notHandled) throw NotSupported("the data is stored with " + why);
-            throw PdfError("the data is stored with " + why);
+        // Only the two compressing filters have predictors.
+        if (kind == FilterKind::Flate || kind == FilterKind::Lzw) {
+            PredictorParams predictor;
+            predictor.predictor = static_cast<int>(std::clamp<int64_t>(get(dict, "Predictor").asInt(1), 0, 100));
+            predictor.colors = static_cast<int>(std::clamp<int64_t>(get(dict, "Colors").asInt(1), 0, 1000));
+            predictor.bitsPerComponent = static_cast<int>(std::clamp<int64_t>(get(dict, "BitsPerComponent").asInt(8), 0, 100));
+            predictor.columns = static_cast<int>(std::clamp<int64_t>(get(dict, "Columns").asInt(1), 0, 1 << 30));
+            std::string why;
+            if (!undoPredictor(unpacked, predictor, &why)) throw PdfError("the data is stored with " + why);
         }
 
         storage = std::move(unpacked);
@@ -845,6 +899,9 @@ Document::PageData Document::pageContent(int index, std::string& storage) {
         if (stream.asStream()->cutOff) out.problems.push_back("its content is cut off where the file ends");
         out.storedBytes += stream.asStream()->length;
         ++out.streams;
+        for (const std::string& name : streamFilters(stream)) {
+            if (std::find(out.filters.begin(), out.filters.end(), name) == out.filters.end()) out.filters.push_back(name);
+        }
         return data;
     };
 

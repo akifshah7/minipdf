@@ -162,9 +162,10 @@ TEST(builtin_font_has_every_ascii_glyph_inside_its_box) {
                             box.y1 <= 120 + 22 + 2;
         if (!inside) testing::fail(__FILE__, __LINE__, "glyph ink leaves its box: " + std::to_string(c));
     }
-    CHECK(font::builtinHasGlyph(0x2019));   // drawn as a look-alike
+    CHECK(font::builtinHasGlyph(0x2010));   // drawn as a look-alike
     CHECK(font::builtinHasGlyph(0x2022));
-    CHECK(!font::builtinHasGlyph(0xE9));    // accented letters are still to come
+    CHECK(font::builtinHasGlyph(0xE9));
+    CHECK(!font::builtinHasGlyph(0x4E2D));  // no Chinese
     CHECK(!font::builtinHasGlyph(0));
 }
 
@@ -388,29 +389,62 @@ TEST(pixmap_blending) {
 TEST(standard_font_widths) {
     using font::StandardFont;
     CHECK(font::findStandardFont("Helvetica") == StandardFont::Helvetica);
-    CHECK(font::findStandardFont("Helvetica-BoldOblique") == StandardFont::HelveticaBold);
+    CHECK(font::findStandardFont("Helvetica-Oblique") == StandardFont::HelveticaOblique);
+    CHECK(font::findStandardFont("Helvetica-BoldOblique") == StandardFont::HelveticaBoldOblique);
     CHECK(font::findStandardFont("Arial,Bold") == StandardFont::HelveticaBold);
+    CHECK(font::findStandardFont("Arial-ItalicMT") == StandardFont::HelveticaOblique);
     CHECK(font::findStandardFont("ArialMT") == StandardFont::Helvetica);
     CHECK(font::findStandardFont("Times-Roman") == StandardFont::Times);
     CHECK(font::findStandardFont("TimesNewRomanPS-BoldItalicMT") == StandardFont::TimesBoldItalic);
     CHECK(font::findStandardFont("Times-Italic") == StandardFont::TimesItalic);
     CHECK(font::findStandardFont("Courier-BoldOblique") == StandardFont::Courier);
     CHECK(font::findStandardFont("Symbol") == StandardFont::Symbol);
+    CHECK(font::findStandardFont("ZapfDingbats") == StandardFont::ZapfDingbats);
     CHECK(font::findStandardFont("Garamond") == StandardFont::None);
 
+    // By glyph name, as a PDF font asks.
+    CHECK_NEAR(font::standardGlyphWidth(StandardFont::Helvetica, "W"), 944, 0);
+    CHECK_NEAR(font::standardGlyphWidth(StandardFont::Helvetica, "eacute"), 556, 0);
+    CHECK_NEAR(font::standardGlyphWidth(StandardFont::HelveticaBold, "Euro"), 556, 0);
+    CHECK_NEAR(font::standardGlyphWidth(StandardFont::Times, "quotesingle"), 180, 0);
+    CHECK_NEAR(font::standardGlyphWidth(StandardFont::TimesItalic, "AE"), 889, 0);
+    CHECK_NEAR(font::standardGlyphWidth(StandardFont::TimesBoldItalic, "fi"), 556, 0);
+    CHECK_NEAR(font::standardGlyphWidth(StandardFont::Courier, "W"), 600, 0);
+    CHECK_NEAR(font::standardGlyphWidth(StandardFont::Symbol, "alpha"), 631, 0);
+    CHECK_NEAR(font::standardGlyphWidth(StandardFont::Symbol, "Omega"), 768, 0);
+    CHECK_NEAR(font::standardGlyphWidth(StandardFont::ZapfDingbats, "a1"), 974, 0);
+    CHECK(font::standardGlyphWidth(StandardFont::Helvetica, "nosuchglyph") < 0);
+    CHECK(font::standardGlyphWidth(StandardFont::Courier, "nosuchglyph") < 0);
+    CHECK(font::standardGlyphWidth(StandardFont::Symbol, "eacute") < 0);
+    CHECK(font::standardGlyphWidth(StandardFont::None, "A") < 0);
+    CHECK_NEAR(font::standardMissingWidth(StandardFont::Helvetica), 278, 0);
+    CHECK_NEAR(font::standardMissingWidth(StandardFont::Courier), 600, 0);
+
+    // By character, as the interface text and the test writer ask.
     CHECK_NEAR(font::standardWidth(StandardFont::Helvetica, 'W'), 944, 0);
     CHECK_NEAR(font::standardWidth(StandardFont::Helvetica, '~'), 584, 0);
     CHECK_NEAR(font::standardWidth(StandardFont::Times, ' '), 250, 0);
     CHECK_NEAR(font::standardWidth(StandardFont::TimesBold, 'W'), 1000, 0);
     CHECK_NEAR(font::standardWidth(StandardFont::Courier, 'i'), 600, 0);
-    CHECK_NEAR(font::standardWidth(StandardFont::Helvetica, 0xE9), 556, 0);  // e-acute is as wide as e
-    // In every one of these fonts the digits share one width, so columns of figures line up.
-    for (StandardFont f : {StandardFont::Helvetica, StandardFont::HelveticaBold, StandardFont::Times,
-                           StandardFont::TimesBold, StandardFont::TimesItalic, StandardFont::TimesBoldItalic}) {
+    CHECK_NEAR(font::standardWidth(StandardFont::Helvetica, 0xE9), 556, 0);
+    CHECK_NEAR(font::standardWidth(StandardFont::Helvetica, 0xA0), 278, 0);     // a no-break space is a space
+    CHECK_NEAR(font::standardWidth(StandardFont::Helvetica, 0x2014), 1000, 0);
+    CHECK_NEAR(font::standardWidth(StandardFont::Symbol, 0x3B1), 631, 0);
+    CHECK_NEAR(font::standardWidth(StandardFont::None, 'W'), 944, 0);            // Helvetica when nothing is known
+    // In every text font the digits share one width, so columns of figures line up,
+    // and a slanted Helvetica is as wide as the upright one.
+    for (StandardFont f : {StandardFont::Helvetica, StandardFont::HelveticaBold, StandardFont::HelveticaOblique,
+                           StandardFont::HelveticaBoldOblique, StandardFont::Times, StandardFont::TimesBold,
+                           StandardFont::TimesItalic, StandardFont::TimesBoldItalic}) {
         for (char32_t c = '1'; c <= '9'; ++c) CHECK_NEAR(font::standardWidth(f, c), font::standardWidth(f, '0'), 0);
         for (char32_t c = 0x20; c < 0x7F; ++c) {
             const double w = font::standardWidth(f, c);
             CHECK(w >= 180 && w <= 1015);
         }
+    }
+    for (char32_t c = 0x20; c <= 0xFF; ++c) {
+        CHECK_NEAR(font::standardWidth(StandardFont::HelveticaOblique, c), font::standardWidth(StandardFont::Helvetica, c), 0);
+        CHECK_NEAR(font::standardWidth(StandardFont::HelveticaBoldOblique, c),
+                   font::standardWidth(StandardFont::HelveticaBold, c), 0);
     }
 }

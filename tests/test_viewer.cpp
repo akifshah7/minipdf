@@ -29,7 +29,7 @@ struct SampleFile {
         pdf.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 8 0 R >>");
         pdf.addStream("", "BT /F1 24 Tf 72 700 Td (Page one) Tj ET");
         pdf.addStream("", "BT /F1 24 Tf 72 300 Td (Page two) Tj ET");
-        pdf.addStream("/Filter /LZWDecode", "not really LZW");
+        pdf.addStream("/Filter /JBIG2Decode", "not really JBIG2");
         std::ofstream(path, std::ios::binary) << pdf.build(catalog);
     }
     ~SampleFile() { std::remove(path.c_str()); }
@@ -192,7 +192,7 @@ TEST(viewer_says_why_a_page_cannot_be_shown) {
     CHECK(v.open(file.path, &error));
     v.setViewport(636, 816);
     v.goToPage(2);
-    CHECK(contains(v.content(2)->error, "LZWDecode"));
+    CHECK(contains(v.content(2)->error, "JBIG2Decode"));
     InkBox box = inkBox(v.pageImage());
     CHECK(box.pixels > 200);            // a notice is drawn on the page
     CHECK(box.y1 < 150);                // near its top
@@ -225,7 +225,7 @@ TEST(script_prints_what_was_parsed) {
     CHECK(contains(r.out, "page 1 of 3 (object 3)\n"));
     CHECK(contains(r.out, "  media box  0 0 612 792\n"));
     CHECK(contains(r.out, "  content    1 stream, 39 bytes, 5 operators\n"));
-    CHECK(contains(r.out, "/F1  Helvetica, Type1, WinAnsiEncoding, widths from the standard Helvetica table"));
+    CHECK(contains(r.out, "/F1  Helvetica, Type1, WinAnsiEncoding, widths from the standard Helvetica metrics"));
     CHECK(contains(r.out, "  text       1 run, 8 glyphs\n"));
     CHECK(contains(r.out, "  not drawn  nothing"));
     CHECK(contains(r.out, "     72.00    700.00   24.00    0.0  /F1    #000000  \"Page one\"\n"));

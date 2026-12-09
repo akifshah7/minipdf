@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdint>
 #include <memory>
 #include <string>
 
@@ -62,6 +63,60 @@ inline InkBox inkBox(const minipdf::Pixmap& p) {
         }
     }
     return box;
+}
+
+// Text that looks like PDF content: words from a small list, with now and
+// then a byte of any value. tests/zlib_vectors.h and tests/filter_vectors.h
+// were made from the same generator, so it must not change.
+inline std::string generate(size_t n, uint32_t seed) {
+    static const char* const words[] = {"the", "page", "stream", "object", "0 0 1 rg", "BT /F1 12 Tf", "Td", "(Hello) Tj",
+                                        "ET", "endobj", "72 700", "<<", ">>", "/Length", "q 1 0 0 1 0 0 cm Q", "\n"};
+    std::string out;
+    uint32_t state = seed;
+    while (out.size() < n) {
+        state = state * 1103515245u + 12345u;
+        const uint32_t r = (state >> 16) & 0x7FFF;
+        if (r % 23 == 0) {
+            out += static_cast<char>(r & 0xFF);
+        } else {
+            out += words[r % 16];
+            out += ' ';
+        }
+    }
+    out.resize(n);
+    return out;
+}
+
+// Bytes with no pattern to them. tests/filter_vectors.h uses this one too.
+inline std::string noise(size_t n, uint32_t seed) {
+    std::string out;
+    uint32_t state = seed;
+    for (size_t i = 0; i < n; ++i) {
+        state = state * 1664525u + 1013904223u;
+        out += static_cast<char>(state >> 24);
+    }
+    return out;
+}
+
+inline std::string fromHex(const char* hex) {
+    std::string out;
+    auto digit = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
+    for (size_t i = 0; hex[i] && hex[i + 1]; i += 2) out += static_cast<char>(digit(hex[i]) * 16 + digit(hex[i + 1]));
+    return out;
+}
+
+// Bytes in runs of 1 to 200 of the same value, with single bytes between
+// some of them. tests/filter_vectors.h was made from it as well.
+inline std::string runsOf(size_t n, uint32_t seed) {
+    std::string out;
+    uint32_t state = seed;
+    while (out.size() < n) {
+        state = state * 1664525u + 1013904223u;
+        const uint32_t length = (state >> 8) % 7 == 0 ? 1 + (state >> 12) % 200 : 1 + (state >> 12) % 6;
+        out.append(length, static_cast<char>(state >> 24));
+    }
+    out.resize(n);
+    return out;
 }
 
 // A file path next to the test program, for tests that need a real file.

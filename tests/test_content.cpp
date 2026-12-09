@@ -192,8 +192,8 @@ TEST(content_font_dictionary_widths_and_differences) {
     CHECK_NEAR(run.glyphs[3].x, 17.5, 1e-9);
     CHECK_NEAR(run.glyphs[4].x, 20.5, 1e-9);             // D is outside /Widths: the missing width
     CHECK_EQ(runText(run), std::string("\xC3\xA9\xE2\x80\xA2" "CD\xE2\x82\xAC\xEF\xBF\xBD\xE2\x82\xAC"));
-    // The euro, e-acute and the unnamed glyph have no shape in the built-in font yet.
-    CHECK_EQ(c.glyphsWithoutShape, size_t(4));
+    // Only the unnamed glyph has no shape in the built-in font.
+    CHECK_EQ(c.glyphsWithoutShape, size_t(1));
 }
 
 TEST(content_fonts_that_cannot_be_placed_are_left_out) {
@@ -253,27 +253,34 @@ TEST(text_extraction_puts_spaces_and_lines_back) {
 }
 
 TEST(encodings) {
-    const char32_t* win = baseEncoding("WinAnsiEncoding");
-    const char32_t* standard = baseEncoding("StandardEncoding");
-    const char32_t* mac = baseEncoding("MacRomanEncoding");
-    CHECK(win && standard && mac);
+    const char* const* win = baseEncoding("WinAnsiEncoding");
+    const char* const* standard = baseEncoding("StandardEncoding");
+    const char* const* mac = baseEncoding("MacRomanEncoding");
+    CHECK(win && standard && mac && baseEncoding("MacExpertEncoding"));
     CHECK(baseEncoding("Identity-H") == nullptr);
+    // The character of a code: its glyph name, looked up in the glyph list.
+    auto at = [](const char* const* table, int code) { return table[code] ? glyphNameToUnicode(table[code]) : char32_t(0); };
     for (int c = 0x20; c < 0x7F; ++c) {
-        CHECK_EQ(win[c], char32_t(c));
-        CHECK_EQ(mac[c], char32_t(c));
-        if (c != 0x27 && c != 0x60) CHECK_EQ(standard[c], char32_t(c));
+        CHECK_EQ(at(win, c), char32_t(c));
+        CHECK_EQ(at(mac, c), char32_t(c));
+        if (c != 0x27 && c != 0x60) CHECK_EQ(at(standard, c), char32_t(c));
     }
-    CHECK_EQ(win[0x80], char32_t(0x20AC));
-    CHECK_EQ(win[0x93], char32_t(0x201C));
-    CHECK_EQ(win[0xE9], char32_t(0xE9));
-    CHECK_EQ(standard[0x27], char32_t(0x2019));
-    CHECK_EQ(standard[0xAE], char32_t(0xFB01));
-    CHECK_EQ(standard[0xD0], char32_t(0x2014));
-    CHECK_EQ(standard[0x80], char32_t(0));
-    CHECK_EQ(mac[0x8E], char32_t(0xE9));
-    CHECK_EQ(mac[0xA5], char32_t(0x2022));
-    CHECK_EQ(mac[0xD0], char32_t(0x2013));
-    CHECK_EQ(mac[0xFF], char32_t(0x02C7));
+    CHECK_EQ(at(win, 0x80), char32_t(0x20AC));
+    CHECK_EQ(at(win, 0x93), char32_t(0x201C));
+    CHECK_EQ(at(win, 0xE9), char32_t(0xE9));
+    CHECK_EQ(at(win, 0x81), char32_t(0x2022));       // PDF fills the unused codes with bullets
+    CHECK_EQ(at(standard, 0x27), char32_t(0x2019));
+    CHECK_EQ(at(standard, 0xAE), char32_t(0xFB01));
+    CHECK_EQ(at(standard, 0xD0), char32_t(0x2014));
+    CHECK_EQ(at(standard, 0x80), char32_t(0));
+    CHECK_EQ(at(mac, 0x8E), char32_t(0xE9));
+    CHECK_EQ(at(mac, 0xA5), char32_t(0x2022));
+    CHECK_EQ(at(mac, 0xD0), char32_t(0x2013));
+    CHECK_EQ(at(mac, 0xFF), char32_t(0x02C7));
+    CHECK_EQ(at(mac, 0xB9), char32_t(0x03C0));       // pi: in Mac OS Roman, though not in the Adobe fonts
+    CHECK_EQ(std::string(builtInEncoding(minipdf::font::StandardFont::Symbol)['a']), std::string("alpha"));
+    CHECK_EQ(std::string(builtInEncoding(minipdf::font::StandardFont::ZapfDingbats)['!']), std::string("a1"));
+    CHECK(builtInEncoding(minipdf::font::StandardFont::TimesBold) == standard);
 
     CHECK_EQ(glyphNameToUnicode("A"), U'A');
     CHECK_EQ(glyphNameToUnicode("space"), U' ');
@@ -287,4 +294,12 @@ TEST(encodings) {
     CHECK_EQ(glyphNameToUnicode("u1F600"), char32_t(0x1F600));
     CHECK_EQ(glyphNameToUnicode("uniXYZW"), char32_t(0));
     CHECK_EQ(glyphNameToUnicode("g123"), char32_t(0));
+    CHECK_EQ(glyphNameToUnicode("alpha"), char32_t(0x3B1));
+    CHECK_EQ(glyphNameToUnicode("afii10017"), char32_t(0x410));   // Cyrillic A, by its old name
+    CHECK_EQ(glyphNameToUnicode("a1"), char32_t(0x2701));         // the first of the dingbats
+    CHECK_EQ(glyphNameToUnicode("Lslash"), char32_t(0x141));
+    CHECK_EQ(glyphNameToUnicode("a.sc"), U'a');                   // a variant of a
+    CHECK_EQ(glyphNameToUnicode("uniD800"), char32_t(0));         // half of a pair is no character
+    CHECK_EQ(glyphNameToUnicode(""), char32_t(0));
+    CHECK_EQ(glyphNameToUnicode(".notdef"), char32_t(0));
 }

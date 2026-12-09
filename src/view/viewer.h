@@ -54,7 +54,8 @@ public:
     // A page that cannot be shown carries a notice saying why, and so does
     // the frame when the file could not be opened. A page whose content
     // is damaged is shown as far as it goes, with a strip along the bottom
-    // that says what is wrong.
+    // that says what is wrong; so is a page with text in a composite font
+    // that does not say what its characters are.
     const Pixmap& frame();
 
     // The current page as shown in the frame.

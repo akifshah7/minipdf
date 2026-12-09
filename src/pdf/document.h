@@ -75,18 +75,24 @@ public:
     Object resolve(const Object& o);
     Object get(const Dict& dict, std::string_view key) { return resolve(dict.get(key)); }
 
-    // A stream's data with its filters undone. The view points into the file
-    // or into `storage`. Throws NotSupported for a filter that minipdf cannot
-    // read yet. When compressed data is damaged, what could be unpacked
-    // before the damage is returned and `problem` says what is wrong; with no
-    // `problem` to fill, that is a PdfError instead.
+    // A stream's data with its filters undone: Flate, LZW, ASCII85, ASCIIHex
+    // and RunLength, alone or one after another, with predictors. The view
+    // points into the file or into `storage`. Throws NotSupported for a
+    // filter that minipdf cannot read yet. When the packed data is damaged or
+    // cut short, what could be unpacked before that point is returned and
+    // `problem` says what is wrong; with no `problem` to fill, that is a
+    // PdfError instead.
     std::string_view streamData(const Object& stream, std::string& storage, std::string* problem = nullptr);
+    // The names of the stream's filters as the file gives them, in the order
+    // they are undone.
+    std::vector<std::string> streamFilters(const Object& stream);
 
     // A page's content streams joined together.
     struct PageData {
         std::string_view bytes;             // into the file, or into the storage given
         int streams = 0;
         size_t storedBytes = 0;             // what the streams take up in the file
+        std::vector<std::string> filters;   // the filters the streams are packed with
         std::vector<std::string> problems;  // why part of the content is missing or in doubt
     };
     // Throws PdfError when the content cannot be read at all. When only part

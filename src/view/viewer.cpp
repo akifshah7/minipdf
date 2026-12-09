@@ -250,6 +250,10 @@ const Pixmap& Viewer::frame() {
         const std::shared_ptr<const pdf::PageContent> c = content(page_);
         if (c->error.empty() && !c->damage.empty()) {
             drawStrip("This page is damaged: " + c->damage + ".");
+        } else if (c->error.empty() && !c->fontTrouble.empty()) {
+            std::string note = c->fontTrouble + ".";
+            note[0] = 'F';   // "font /F1 ..." starts the sentence here
+            drawStrip(note);
         }
     } else if (!openProblem_.empty()) {
         drawOpenProblem();

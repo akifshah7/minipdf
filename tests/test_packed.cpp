@@ -530,10 +530,14 @@ TEST(cross_reference_streams_that_lie) {
     CHECK_EQ(with("/Type /XRef", "/Type /XRef /Filter /FlateDecode"), std::string("rebuilt"));   // it is not compressed
     CHECK_EQ(with("/Type /XRef", "/Type /XRef /DecodeParms << /Predictor 77 >>"), std::string("read"));   // no filter to apply it to
 
+    // The same for the other filters it is not packed with.
+    CHECK_EQ(with("/Type /XRef", "/Type /XRef /Filter /LZWDecode"), std::string("rebuilt"));
+    CHECK_EQ(with("/Type /XRef", "/Type /XRef /Filter [/ASCII85Decode /RunLengthDecode]"), std::string("rebuilt"));
+
     // A filter that cannot be read yet is said, not repaired around.
-    CHECK(with("/Type /XRef", "/Type /XRef /Filter /LZWDecode").find("error: the data is packed with LZWDecode") == 0);
+    CHECK(with("/Type /XRef", "/Type /XRef /Filter /JBIG2Decode").find("error: the data is packed with JBIG2Decode") == 0);
     std::string unreadable = good;
-    unreadable.replace(unreadable.find("/Type /XRef", dict), 11, "/Type /XRef /Filter /LZWDecode");
+    unreadable.replace(unreadable.find("/Type /XRef", dict), 11, "/Type /XRef /Filter /JBIG2Decode");
     CHECK_THROWS(Document::fromBytes(unreadable), NotSupported);
     // A predictor on the content of a page.
     RawPdf pdf;
@@ -561,7 +565,7 @@ TEST(viewer_and_script_with_packed_files) {
     CHECK(contains(r.out, "version   PDF 1.5\n"));
     CHECK(contains(r.out, " of them packed in object streams, 1 cross-reference section\n"));
     CHECK(contains(r.out, "warnings  none\n"));
-    CHECK(contains(r.out, " in the file, compressed), "));
+    CHECK(contains(r.out, " in the file, packed with FlateDecode), "));
     CHECK(contains(r.out, "Page 2\n"));
     CHECK(contains(r.out, "file: opened in "));
     CHECK(contains(r.out, "(6 pages, "));
