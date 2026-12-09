@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 
 #include "base/geometry.h"
 #include "pdf/document.h"
@@ -75,11 +76,15 @@ public:
             operands_.clear();
         }
         for (const auto& [name, count] : unmapped_) {
+            // Drawn from the font's program they look as they should, and
+            // only their text is missing: nothing to say next to the page.
+            const bool drawn = out_.fonts[name]->drawnFromProgram();
             const std::string message = nameOf(name, *out_.fonts[name]) + ": " + std::to_string(count) +
                                         (count == 1 ? " character on this page is" : " characters on this page are") +
-                                        " not in its /ToUnicode map: shown as boxes, and their text cannot be read";
+                                        " not in its /ToUnicode map: " +
+                                        (drawn ? "their text cannot be read" : "shown as boxes, and their text cannot be read");
             warn(message);
-            if (out_.fontTrouble.empty()) out_.fontTrouble = message;
+            if (!drawn && out_.fontTrouble.empty()) out_.fontTrouble = message;
         }
         for (const auto& [name, skipped] : skipped_) {
             const std::string message = nameOf(name, *out_.fonts[name]) + ": " + std::to_string(skipped.count) +
@@ -328,6 +333,7 @@ private:
                 const bool type0 = s_.font->subtype.compare(0, 5, "Type0") == 0;
                 if (type0 && out_.fontTrouble.empty()) out_.fontTrouble = message;
             }
+            for (const std::string& remark : s_.font->remarks) warn(nameOf(fontName, *s_.font) + " " + remark);
         }
         out_.fonts[fontName] = s_.font;
     }
@@ -395,6 +401,7 @@ private:
 
     void showString(std::string_view bytes, TextRun& run) {
         const Font& font = *s_.font;
+        const bool fromProgram = font.drawnFromProgram();
         for (size_t at = 0; at < bytes.size();) {
             const Font::Code code = font.read(bytes, at);
             if (!code.valid) {
@@ -420,6 +427,13 @@ private:
             g.code = code.code;
             g.codeBytes = static_cast<uint8_t>(code.bytes);
             g.unicode = font.shapeOf(code.code, code.bytes);
+            if (fromProgram) {
+                g.glyph = font.glyphOf(code.cid);
+                if (!glyphReads(font, g.glyph)) {
+                    g.glyph = -1;
+                    ++out_.glyphsStoodInFor;
+                }
+            }
             // Word spacing is for the one-byte code 32 only: a longer code
             // is never a space to it, whatever its number or its meaning.
             const double spacing = s_.charSpace + (code.bytes == 1 && code.code == 32 ? s_.wordSpace : 0);
@@ -440,13 +454,25 @@ private:
             g.y = origin.y;
             run.glyphs.push_back(g);
             ++out_.glyphs;
-            if (g.unicode != ' ' && !font::builtinHasGlyph(g.unicode)) ++out_.glyphsWithoutShape;
+            if (g.glyph < 0 && g.unicode != ' ' && !font::builtinHasGlyph(g.unicode)) ++out_.glyphsWithoutShape;
             // A composite font whose map has other codes but not this one.
             if (font.composite && font.toUnicode && g.unicode == 0) ++unmapped_[s_.fontName];
 
             if (run.vertical) advanceDown(g.advance / 1000.0 * s_.size + spacing);
             else advance((g.width / 1000.0 * s_.size + spacing) * s_.hScale);
         }
+    }
+
+    // Whether a glyph of a font's program can be read. A page uses few
+    // different glyphs, and each is tried once.
+    bool glyphReads(const Font& font, int glyph) {
+        const uint64_t key = (static_cast<uint64_t>(font.program->id()) << 32) | static_cast<uint32_t>(glyph);
+        const auto found = glyphReads_.find(key);
+        if (found != glyphReads_.end()) return found->second;
+        font::TrueType::Glyph read;
+        const bool reads = font.program->glyph(glyph, read);
+        glyphReads_.emplace(key, reads);
+        return reads;
     }
 
     // Moves the text position along the baseline, in text space units.
@@ -512,6 +538,7 @@ private:
     // By font resource name: codes a composite font's /ToUnicode map does
     // not have, and bytes that are no code of its CMap.
     std::map<std::string, size_t> unmapped_;
+    std::unordered_map<uint64_t, bool> glyphReads_;  // by program and glyph
     struct Skipped {
         size_t count = 0;
         std::string first;   // the first of them, in hexadecimal

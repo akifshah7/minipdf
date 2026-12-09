@@ -7,7 +7,12 @@
 namespace minipdf {
 
 namespace {
+// A pixel row is cut into at least this many bands of equal height.
 const int kSubScanlines = 8;
+// A row with more edge ends than this in it is cut into the equal bands
+// only: detail that fine is far below what a pixel shows, and every cut
+// costs a walk over the row's edges.
+const size_t kMaxCuts = 64;
 const double kMaxCoord = 1e7;  // keeps pixel coordinates inside int range
 }  // namespace
 
@@ -108,13 +113,12 @@ void Rasterizer::begin(int x0, int y0, int x1, int y1, bool evenOdd) {
     if (width == 0) rowEnd_ = row_;
 }
 
-void Rasterizer::addSpan(double xa, double xb, int& lo, int& hi) {
+void Rasterizer::addSpan(double xa, double xb, float weight, int& lo, int& hi) {
     xa = std::max(xa, static_cast<double>(clipX0_)) - clipX0_;
     xb = std::min(xb, static_cast<double>(clipX1_)) - clipX0_;
     if (!(xb > xa)) return;
     const int ia = static_cast<int>(xa);
     const int ib = static_cast<int>(xb);
-    const float weight = 1.0f / kSubScanlines;
     if (ia == ib) {
         area_[ia] += static_cast<float>(xb - xa) * weight;
     } else {
@@ -141,8 +145,36 @@ bool Rasterizer::nextRow(int& outY, int& outX, const uint8_t*& outCoverage, int&
 
         const int y = row_++;
         int lo = INT_MAX, hi = INT_MIN;
-        for (int s = 0; s < kSubScanlines; ++s) {
-            const double sy = y + (s + 0.5) / kSubScanlines;
+
+        // Where the bands end: at the ends of the edges that are in the row
+        // (those already crossing it and those that start in it), and at
+        // every eighth. A level edge has no entry of its own: it starts and
+        // ends where the edges before and after it do.
+        cuts_.clear();
+        const double rowEnd = y + 1.0;
+        auto cutAt = [&](double v) {
+            if (v > y && v < rowEnd) cuts_.push_back(v);
+        };
+        for (size_t i : active_) cutAt(edges_[i].y1);
+        for (size_t k = next_; k < edges_.size() && edges_[k].y0 < rowEnd; ++k) {
+            cutAt(edges_[k].y0);
+            cutAt(edges_[k].y1);
+        }
+        std::sort(cuts_.begin(), cuts_.end());
+        cuts_.erase(std::unique(cuts_.begin(), cuts_.end()), cuts_.end());
+        if (cuts_.size() > kMaxCuts) cuts_.clear();
+        const size_t ends = cuts_.size();
+        for (int s = 1; s < kSubScanlines; ++s) cuts_.push_back(y + static_cast<double>(s) / kSubScanlines);
+        cuts_.push_back(rowEnd);
+        std::inplace_merge(cuts_.begin(), cuts_.begin() + static_cast<std::ptrdiff_t>(ends), cuts_.end());
+
+        double from = y;
+        for (const double to : cuts_) {
+            // A band too thin to matter is left to the one after it.
+            if (to - from < 1e-6 && to < rowEnd) continue;
+            const double sy = (from + to) / 2;
+            const float weight = static_cast<float>(to - from);
+            from = to;
             while (next_ < edges_.size() && edges_[next_].y0 <= sy) active_.push_back(next_++);
 
             crossings_.clear();
@@ -167,7 +199,7 @@ bool Rasterizer::nextRow(int& outY, int& outX, const uint8_t*& outCoverage, int&
                 winding += c.dir;
                 const bool now = evenOdd_ ? (winding & 1) != 0 : winding != 0;
                 if (!was && now) start = c.x;
-                else if (was && !now) addSpan(start, c.x, lo, hi);
+                else if (was && !now) addSpan(start, c.x, weight, lo, hi);
             }
         }
         if (lo > hi) continue;

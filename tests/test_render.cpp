@@ -86,12 +86,54 @@ TEST(raster_rectangle_coverage_is_exact) {
     CHECK_NEAR(total(g), 1.75 * 2.5, 0.02);
 }
 
+TEST(raster_level_edges_are_placed_exactly) {
+    // A bar three tenths of a pixel thick and 8 wide has 2.4 pixels of ink
+    // wherever it lies in a row of pixels or across two, and so has one a
+    // twentieth thick. (A count on 8 fixed lines down the pixel cannot do
+    // this: it gives a quarter or three eighths, and nothing or an eighth.)
+    for (double thick : {0.3, 0.05}) {
+        for (int step = 0; step < 23; ++step) {
+            const double top = 3 + step * 0.0437;
+            Rasterizer r;
+            addRect(r, 1, top, 9, top + thick);
+            CHECK_NEAR(total(sweep(r, 12, 8)), 8 * thick, 0.02);
+        }
+    }
+    // The share of one pixel: 0.37 of it is 94 of 255.
+    Rasterizer r;
+    addRect(r, 1, 2.63, 5, 6.21);
+    std::vector<int> g = sweep(r, 8, 8);
+    CHECK_EQ(g[2 * 8 + 2], 94);    // 0.37
+    CHECK_EQ(g[6 * 8 + 2], 54);    // 0.21
+    CHECK_EQ(g[4 * 8 + 2], 255);
+    CHECK_NEAR(total(g), 4 * 3.58, 0.01);
+
+    // A level edge inside a shape of slanted ones: a house, whose roof
+    // starts at a height that is no eighth.
+    Rasterizer house;
+    const Point outline[5] = {{2, 9.3}, {2, 4.17}, {6, 1.4}, {10, 4.17}, {10, 9.3}};
+    house.addPolygon(outline, 5);
+    CHECK_NEAR(total(sweep(house, 12, 12)), 8 * (9.3 - 4.17) + 0.5 * 8 * (4.17 - 1.4), 0.03);
+
+    // More corners in one row of pixels than are worth a band each: the
+    // row is counted on its 8 lines, and the area is still close.
+    Rasterizer fine;
+    std::vector<Point> circle;
+    for (int i = 0; i < 3000; ++i) {
+        const double angle = 2 * 3.14159265358979323846 * i / 3000;
+        circle.push_back({6 + 4 * std::cos(angle), 6 + 4 * std::sin(angle)});
+    }
+    fine.addPolygon(circle.data(), static_cast<int>(circle.size()));
+    const double disc = 3.14159265358979323846 * 16;
+    CHECK_NEAR(total(sweep(fine, 12, 12)), disc, disc * 0.01);
+}
+
 TEST(raster_slanted_edges_cover_their_area) {
     Rasterizer r;
     const Point triangle[3] = {{2.3, 1.1}, {17.9, 6.4}, {5.2, 18.7}};
     r.addPolygon(triangle, 3);
     const double area = 0.5 * std::fabs((17.9 - 2.3) * (18.7 - 1.1) - (5.2 - 2.3) * (6.4 - 1.1));
-    CHECK_NEAR(total(sweep(r, 20, 20)), area, area * 0.01);
+    CHECK_NEAR(total(sweep(r, 20, 20)), area, area * 0.001);
 }
 
 TEST(raster_overlapping_shapes_fill_as_their_union) {

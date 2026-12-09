@@ -187,7 +187,9 @@ TEST(composite_fonts_take_their_style_from_the_descendant) {
     const Font& font = *c.fonts.at("FC");
     CHECK(font.style.bold && font.style.italic && font.style.mono);
     CHECK(font.embedded);
-    CHECK(contains(font.describe(), "embedded program not read yet, drawn with built-in mono bold italic"));
+    // The descriptor names a font program that is not in the file.
+    CHECK(contains(font.describe(), "embedded program cannot be read (its /FontFile2 is not a stream in the file), drawn with "
+                                    "built-in mono bold italic"));
 }
 
 TEST(composite_fonts_do_not_take_word_spacing) {

@@ -6,6 +6,9 @@ file may use without carrying them:
   src/font/glyphlist_data.inc   the Unicode character of each glyph name
   src/pdf/encoding_data.inc     the glyph name of each code in the named
                                 encodings and in Symbol and ZapfDingbats
+  src/font/macglyphs_data.inc   the names of the 258 glyphs of the first
+                                Macintosh fonts, which the post table of a
+                                TrueType font names its glyphs by
 
   python3 scripts/make_font_tables.py            (from the top of the repository)
   python3 scripts/make_font_tables.py --check    compare instead of writing; exit 1 on a difference
@@ -43,6 +46,8 @@ grestore
 [/Symbol /ZapfDingbats] { dup =only ( ) print findfont /Encoding get { =only ( ) print } forall () = } forall
 (GLYPHS) =
 /Unicode /Decoding findresource { exch =only ( ) print = } forall
+(MACGLYPHS) =
+(gs_mgl_e.ps) runlibfile /MacGlyphEncoding findencoding { = } forall
 """
 
 
@@ -57,10 +62,10 @@ def ask_ghostscript():
     finally:
         if os.path.exists(path):
             os.remove(path)
-    widths, encodings, glyphs = {}, {}, {}
+    widths, encodings, glyphs, mac_glyphs = {}, {}, {}, []
     section = None
     for line in out.split("\n"):
-        if line in ("FONTS", "ENCODINGS", "GLYPHS"):
+        if line in ("FONTS", "ENCODINGS", "GLYPHS", "MACGLYPHS"):
             section = line
             continue
         parts = line.split()
@@ -82,8 +87,12 @@ def ask_ghostscript():
             if len(parts) != 2:
                 raise SystemExit("glyph list: cannot read " + line)
             glyphs[parts[0]] = int(parts[1])
+        elif section == "MACGLYPHS":
+            if len(parts) != 1:
+                raise SystemExit("Macintosh glyph names: cannot read " + line)
+            mac_glyphs.append(parts[0])
     version = subprocess.check_output(["gs", "--version"]).decode().strip()
-    return version, widths, encodings, glyphs
+    return version, widths, encodings, glyphs, mac_glyphs
 
 
 def c_string(name):
@@ -103,8 +112,17 @@ def wrapped(items, indent="    ", width=118):
 
 
 def build():
-    version, widths, encodings, glyphs = ask_ghostscript()
+    version, widths, encodings, glyphs, mac_glyphs = ask_ghostscript()
     notes = []
+
+    # The list a TrueType font's post table counts in has 258 names, starts
+    # with the glyph for what is missing, and has the letters where ASCII
+    # has them, 29 further on.
+    if len(mac_glyphs) != 258 or mac_glyphs[0] != ".notdef" or len(set(mac_glyphs)) != 258:
+        raise SystemExit("the Macintosh glyph names are not 258 different names starting with .notdef")
+    for code in list(range(ord("A"), ord("Z") + 1)) + list(range(ord("a"), ord("z") + 1)):
+        if mac_glyphs[code - 29] != chr(code):
+            raise SystemExit("the Macintosh glyph names have %s where %s should be" % (mac_glyphs[code - 29], chr(code)))
 
     # The fonts must be what the tables say they are.
     names = sorted(widths[LATIN[0]])
@@ -209,7 +227,21 @@ def build():
         encoding += ["", "static const char* const k%sEncoding[256] = {" % label,
                      wrapped([c_string(n) for n in encodings[name]]), "};"]
 
-    return {"src/font/metrics_data.inc": "\n".join(metrics) + "\n",
+    # Ghostscript spells some of these as the Adobe Glyph List does, where
+    # Apple's list has another name for the same character; the ones the
+    # glyph list does not know are listed, since only those can differ in
+    # what they stand for.
+    unknown = [n for n in mac_glyphs if n not in glyphs]
+    macglyphs = [head.rstrip(),
+                 "// The names of the 258 glyphs of the first Macintosh fonts, in their order: a TrueType font's",
+                 "// post table names its glyphs by their place in this list. As Ghostscript spells them; all",
+                 "// but these are names of the glyph list: " + " ".join(unknown) + ".",
+                 "",
+                 "static const char* const kMacGlyphNames[%d] = {" % len(mac_glyphs),
+                 wrapped(['"%s"' % n for n in mac_glyphs]), "};"]
+
+    return {"src/font/macglyphs_data.inc": "\n".join(macglyphs) + "\n",
+            "src/font/metrics_data.inc": "\n".join(metrics) + "\n",
             "src/font/glyphlist_data.inc": "\n".join(glyphlist) + "\n",
             "src/pdf/encoding_data.inc": "\n".join(encoding) + "\n"}
 

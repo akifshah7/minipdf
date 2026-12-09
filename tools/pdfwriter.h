@@ -168,6 +168,17 @@ public:
     std::string addFont(const std::string& entries, const std::string& toUnicode = "");
     // A composite font: its Type0 dictionary, CID font, descriptor and map.
     std::string addFont(const CompositeFont& font);
+    // An object of its own for a font to refer to, such as a font
+    // descriptor (`body` is what stands between "obj" and "endobj"), or a
+    // stream, such as the font program a descriptor names as /FontFile2
+    // (`dictEntries` goes next to /Length). The stream is Flate-compressed
+    // when the pages' content is. Both return the text to put where the
+    // reference goes, in the entries of a font or in a later object; it
+    // becomes "N 0 R" when the file is built.
+    std::string addObject(const std::string& body);
+    std::string addStream(const std::string& dictEntries, const std::string& data);
+    // A TrueType font program, for /FontFile2.
+    std::string addFontFile(const std::string& fontBytes);
     void setInfo(const std::string& title, const std::string& author);
 
     // Put each page's content length in a separate object.
@@ -207,6 +218,12 @@ private:
         CompositeFont parts;
     };
     std::vector<FontEntry> fonts_;  // resource F<n> is index n-1
+    struct Extra {
+        bool stream = false;
+        std::string body;   // of an object, or the dictionary entries of a stream
+        std::string data;
+    };
+    std::vector<Extra> extras_;
     std::string title_, author_;
 };
 

@@ -25,7 +25,12 @@ struct Glyph {
     // unless a number in a TJ array moves it.
     float spacing = 0;
     uint32_t code = 0;      // the character code in the content stream, its bytes as one number
-    char32_t unicode = 0;   // the character to draw; 0 when the font does not say
+    char32_t unicode = 0;   // the character it stands for; 0 when the font does not say
+    // The glyph of the font's embedded program that draws it. -1 when there
+    // is no such glyph to draw (no program, one that cannot say which glyph
+    // a code is, or a glyph whose data cannot be read): the built-in font
+    // then draws the character above.
+    int32_t glyph = -1;
     // In a run of vertical writing: how far the next glyph starts along the
     // y axis of the text (negative is down the page; the spacing is added to
     // it), and where on the glyph the text position was, from its origin.
@@ -85,6 +90,9 @@ struct PageContent {
     size_t operators = 0;
     size_t glyphs = 0;
     size_t glyphsWithoutShape = 0;      // drawn as a box by the built-in font
+    // In fonts drawn from their program: glyphs whose data in the program
+    // cannot be read, which the built-in font draws instead.
+    size_t glyphsStoodInFor = 0;
     size_t glyphsLeftOut = 0;           // in fonts that cannot be placed yet
     std::map<std::string, int> notDrawn;  // kinds of content not handled yet
     std::vector<std::string> warnings;

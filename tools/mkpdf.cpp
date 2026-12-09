@@ -13,6 +13,8 @@
 #include "pdf/encoding.h"
 #include "pdf/document.h"
 #include "pdfwriter.h"
+#include "samplefont.h"
+#include "ttfwriter.h"
 
 using pdfwriter::num;
 using pdfwriter::Page;
@@ -43,6 +45,16 @@ const char* const kUsage =
     "                           with codes of one, two and four bytes in one string, CMaps\n"
     "                           that build on another (usecmap), and text from top to\n"
     "                           bottom with Identity-V, /WMode 1, /DW2 and /W2\n"
+    "  mkpdf [OPTIONS] truetype OUT.pdf\n"
+    "                           one page set in TrueType fonts that the file embeds: simple\n"
+    "                           fonts matched to their glyphs by a Unicode, a symbol and a\n"
+    "                           Macintosh code map and by glyph names, and composite fonts\n"
+    "                           with and without a /CIDToGIDMap\n"
+    "  mkpdf [OPTIONS] sizes OUT.pdf\n"
+    "                           one page in one embedded TrueType font at mixed sizes:\n"
+    "                           headings from 72 points down, body text with raised\n"
+    "                           footnote marks, and footnotes down to 4 points\n"
+    "  mkpdf font OUT.ttf       the font those files embed, as a TrueType font file\n"
     "  mkpdf [OPTIONS] glyphs OUT.pdf\n"
     "                           every character the viewer's built-in font can draw, in\n"
     "                           its regular, bold, slanted and fixed-pitch forms\n"
@@ -69,6 +81,9 @@ const char* const kUsage =
     "      badmap               the second half of the bold font's /ToUnicode map is\n"
     "                           overwritten: some of its codes are left, or with --flate\n"
     "                           none\n"
+    "                           and the page of TrueType fonts with one KIND of damage:\n"
+    "      badfont              the second half of the glyph data in its first font's\n"
+    "                           program is overwritten\n"
     "                           and the page of CMaps with one KIND of damage:\n"
     "      badcode              bytes that are no code of the font's CMap are put into the\n"
     "                           strings of its first font, and of the one with /WMode 1\n"
@@ -1380,6 +1395,306 @@ void cmapSample(Writer& w, CodeFault fault = CodeFault::None) {
     p.color(0.45, 0.45, 0.45).font("Helvetica", 7.5).textCentered(306, 36, "written by mkpdf cmaps");
 }
 
+// A /ToUnicode map with an entry for each code, written with `digits`
+// hexadecimal digits to a code.
+std::string unicodeMap(const std::map<int, char32_t>& text, int digits) {
+    std::string out = "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CMapName /Sample def\n"
+                      "/CMapType 2 def\n1 begincodespacerange\n" +
+                      std::string(digits == 2 ? "<00> <FF>" : "<0000> <FFFF>") + "\nendcodespacerange\n";
+    auto hex = [](unsigned v, int n) {
+        char buf[16];
+        std::snprintf(buf, sizeof buf, "%0*X", n, v);
+        return std::string(buf);
+    };
+    size_t left = text.size();
+    for (auto entry = text.begin(); entry != text.end();) {
+        const size_t n = std::min<size_t>(left, 100);
+        out += std::to_string(n) + " beginbfchar\n";
+        for (size_t i = 0; i < n; ++i, ++entry) {
+            out += "<" + hex(static_cast<unsigned>(entry->first), digits) + "> <" + hex(static_cast<unsigned>(entry->second), 4) + ">\n";
+        }
+        out += "endbfchar\n";
+        left -= n;
+    }
+    return out + "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n";
+}
+
+// A literal string of the given bytes.
+std::string literalOf(const std::vector<int>& codes) {
+    std::string bytes;
+    for (int c : codes) bytes += static_cast<char>(c);
+    return pdfwriter::literal(bytes);
+}
+
+// The sample font as a simple TrueType font in WinAnsiEncoding, with the
+// program (`program`, the bytes of `design` as a font file) in the file.
+// Returns its resource name.
+std::string addSampleFont(Writer& w, const ttfwriter::Font& design, const std::string& program) {
+    const Codes codes(minipdf::pdf::baseEncoding("WinAnsiEncoding"));
+    std::string widths;
+    for (int c = 32; c < 256; ++c) {
+        const int glyph = samplefont::glyphOf(design, minipdf::pdf::glyphNameToUnicode(codes.names[c]));
+        widths += std::to_string(design.glyphs[static_cast<size_t>(glyph)].advance) + " ";
+    }
+    const std::string descriptor = w.addObject("<< /Type /FontDescriptor /FontName /SampleBlock /Flags 32 /FontBBox [0 -150 600 900] "
+                                               "/ItalicAngle 0 /Ascent 900 /Descent -150 /CapHeight 700 /StemV 90 /FontFile2 " +
+                                               w.addFontFile(program) + " >>");
+    return w.addFont("/Subtype /TrueType /BaseFont /SampleBlock /Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 255 "
+                     "/Widths [" + widths + "] /FontDescriptor " + descriptor);
+}
+
+// One page in one embedded TrueType font (the sample font) at the sizes a
+// document mixes: headings from 72 points down, lines of body text, body
+// text with raised footnote marks, one line that steps through every size
+// on one baseline, and footnotes down to 4 points. Each line says its size.
+// Nothing on it is in a standard font, so all of it is drawn from outlines.
+void sizesSample(Writer& w) {
+    w.setInfo("minipdf type size sample", "mkpdf");
+    Page& p = w.addPage();
+    const ttfwriter::Font design = samplefont::make();
+    const std::string f = addSampleFont(w, design, ttfwriter::write(design));
+    Codes codes(minipdf::pdf::baseEncoding("WinAnsiEncoding"));
+    const double left = 54;
+    auto shown = [&](const std::string& text) { return pdfwriter::literal(codes.bytes(text)) + " Tj"; };
+    auto font = [&](double size) { return "/" + f + " " + num(size) + " Tf "; };
+    auto line = [&](double size, double y, const std::string& text) {
+        p.raw("BT " + font(size) + num(left) + " " + num(y) + " Td " + shown(text) + " ET");
+    };
+
+    p.raw("0 g");
+    line(72, 690, "Type Sizes");
+    line(48, 628, "Heading at 48");
+    line(36, 580, "A Section Heading at 36");
+    line(24, 544, "A smaller heading, 24 points");
+    line(18, 516, "18 pt: The quick brown fox jumps over the lazy dog");
+    const char* const kBody = "The quick brown fox jumps over the lazy dog. 0123456789";
+    double y = 494;
+    for (int size : {14, 12, 11, 10, 9}) {
+        line(size, y, std::to_string(size) + " pt: " + kBody);
+        y -= size + 6;
+    }
+
+    // Body text with footnote marks: 6 point figures raised by 4.
+    auto marked = [&](double baseline, const std::string& before, const std::string& mark, const std::string& after) {
+        p.raw("BT " + font(10) + num(left) + " " + num(baseline) + " Td " + shown(before) + " " + font(6) + "4 Ts " + shown(mark) +
+              " " + font(10) + "0 Ts " + shown(after) + " ET");
+    };
+    marked(y - 8, "Body text at 10 points carries a footnote mark", "1", " after a word,");
+    marked(y - 22, "and a second one", "2", " further on: (1+2=3) <A/B>; ¿QUÉ? ¡ÁNIMO!");
+
+    // Every size on one baseline.
+    std::string ladder = "BT " + num(left) + " 336 Td ";
+    for (int size : {4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 24, 36, 48}) ladder += font(size) + shown("Ab ") + " ";
+    p.raw(ladder + "ET");
+
+    const char* const kNote = "Footnotes are set this small. Sphinx of black quartz, judge my vow: (1+2=3) <A/B>; ÁÉÄÖÜ áéäöü 0123456789";
+    y = 300;
+    int number = 1;
+    for (int size : {8, 7, 6, 5, 4}) {
+        line(size, y, std::to_string(number++) + "  " + std::to_string(size) + " pt: " + kNote);
+        y -= size + 4;
+    }
+    p.raw("0.45 g");
+    line(6, y - 4, "6 pt in grey, as fine print often is: " + std::string(kBody));
+    p.raw("0 g");
+}
+
+// What `mkpdf truetype` does to its first font on purpose.
+enum class FontFault { None, Damaged };
+
+// One page set in TrueType fonts that the file embeds, each the sample font
+// (tools/samplefont) laid out another way, and each matched to its glyphs by
+// another of the rules PDF has for that. The viewer draws the lines from
+// the programs, so they all look alike where every rule finds the right
+// glyphs; `font` and `outlines` print what was read. (The headings are in
+// standard fonts, which the file does not embed.)
+void trueTypeSample(Writer& w, FontFault fault = FontFault::None) {
+    using minipdf::pdf::baseEncoding;
+    using minipdf::pdf::glyphNameToUnicode;
+    w.setInfo("minipdf TrueType sample", "mkpdf");
+    Page& p = w.addPage();
+    const double left = 54;
+    double y = 744;
+    p.font("Helvetica-Bold", 19).text(left, y, "TrueType fonts embedded in the file");
+    y -= 30;
+
+    const ttfwriter::Font design = samplefont::make();
+    const std::vector<std::string> names = samplefont::glyphNames(design);
+    auto advanceOf = [&](int glyph) { return design.glyphs[static_cast<size_t>(glyph)].advance; };
+    auto descriptor = [&](const std::string& name, int flags, const std::string& file) {
+        return w.addObject("<< /Type /FontDescriptor /FontName /" + name + " /Flags " + std::to_string(flags) +
+                           " /FontBBox [0 -150 600 900] /ItalicAngle 0 /Ascent 900 /Descent -150 /CapHeight 700 /StemV 90"
+                           " /FontFile2 " + file + " >>");
+    };
+    auto section = [&](const std::string& title, const std::string& note) {
+        p.color(0, 0, 0).font("Helvetica-Bold", 10).text(left, y, title);
+        y -= 12;
+        p.color(0.45, 0.45, 0.45).font("Helvetica", 7.5).text(left, y, note);
+        p.color(0, 0, 0);
+        y -= 17;
+    };
+    auto line = [&](const std::string& resource, const std::string& operand) {
+        p.raw("0 g BT /" + resource + " 13 Tf " + num(left) + " " + num(y) + " Td " + operand + " Tj ET");
+        y -= 18;
+    };
+    const char* const kLines[] = {"THE QUICK BROWN FOX JUMPS OVER THE LAZY DOG. 0123456789",
+                                  "Small letters are the capitals at three quarters: sphinx of black quartz!",
+                                  "ÁÉÄÖÜÅ áéäöüå ¿QUÉ? ¡ÁNIMO! (1+2=3) <A/B> \"ª\" 'º'; A-Z"};
+
+    // A simple font in a named encoding: a code stands for a glyph name, and
+    // the name's character is looked up in the program's Unicode code map.
+    {
+        std::string program = ttfwriter::write(design);
+        if (fault == FontFault::Damaged) {
+            // The glyphs' data is overwritten from its middle on.
+            size_t offset = 0, length = 0;
+            ttfwriter::findTable(program, "glyf", offset, length);
+            for (size_t i = offset + length / 2; i < offset + length; ++i) program[i] = static_cast<char>(0xA5 ^ (i * 29));
+        }
+        Codes codes(baseEncoding("WinAnsiEncoding"));
+        const std::string f = addSampleFont(w, design, program);
+        section("A simple font in WinAnsiEncoding", "The whole font, not symbolic: glyph names, through the program's Unicode code map.");
+        for (const char* text : kLines) line(f, pdfwriter::literal(codes.bytes(text)));
+    }
+
+    // A subset as most programs write one: flagged symbolic, no encoding,
+    // codes handed out in the order the text uses them and found in a symbol
+    // code map at U+F000 and up. Only the /ToUnicode map says what they are.
+    {
+        std::map<char32_t, int> codeOf;
+        std::map<int, char32_t> text;
+        std::string widths;
+        ttfwriter::CodeMap symbol;
+        symbol.platform = 3;
+        symbol.encoding = 0;
+        symbol.format = 4;
+        std::vector<std::string> operands;
+        for (const char* sample : kLines) {
+            std::vector<int> codes;
+            for (char32_t c : characters(sample)) {
+                if (!codeOf.count(c)) {
+                    const int code = 33 + static_cast<int>(codeOf.size());
+                    codeOf[c] = code;
+                    text[code] = c;
+                    symbol.glyphs[0xF000 + static_cast<uint32_t>(code)] = samplefont::glyphOf(design, c);
+                    widths += std::to_string(advanceOf(samplefont::glyphOf(design, c))) + " ";
+                }
+                codes.push_back(codeOf[c]);
+            }
+            operands.push_back(literalOf(codes));
+        }
+        ttfwriter::Font subset = design;
+        subset.codeMaps = {symbol};
+        subset.postFormat = 3;
+        const std::string f = w.addFont("/Subtype /TrueType /BaseFont /AAAAAA+SampleBlock /FirstChar 33 /LastChar " +
+                                            std::to_string(32 + codeOf.size()) + " /Widths [" + widths + "] /FontDescriptor " +
+                                            descriptor("AAAAAA+SampleBlock", 4, w.addFontFile(ttfwriter::write(subset))),
+                                        unicodeMap(text, 2));
+        section("A subset without an encoding", "Flagged symbolic: the codes themselves, through the program's symbol code map at U+F000.");
+        for (const std::string& operand : operands) line(f, operand);
+    }
+
+    // MacRomanEncoding and a program with a Macintosh code map alone: the
+    // glyph name's code in Mac OS Roman is looked up.
+    {
+        ttfwriter::Font mac = design;
+        ttfwriter::CodeMap map = design.codeMaps[0];
+        map.format = 6;
+        mac.codeMaps = {map};
+        mac.postFormat = 3;
+        Codes codes(baseEncoding("MacRomanEncoding"));
+        std::string widths;
+        for (int c = 32; c < 256; ++c) {
+            widths += std::to_string(advanceOf(samplefont::glyphOf(design, glyphNameToUnicode(codes.names[c])))) + " ";
+        }
+        const std::string f = w.addFont("/Subtype /TrueType /BaseFont /AAAAAB+SampleBlock /Encoding /MacRomanEncoding "
+                                        "/FirstChar 32 /LastChar 255 /Widths [" + widths + "] /FontDescriptor " +
+                                        descriptor("AAAAAB+SampleBlock", 32, w.addFontFile(ttfwriter::write(mac))));
+        section("A simple font in MacRomanEncoding", "The program has a Macintosh code map only: glyph names, through their Mac OS Roman codes.");
+        line(f, pdfwriter::literal(codes.bytes(kLines[0])));
+        line(f, pdfwriter::literal(codes.bytes(kLines[2])));
+    }
+
+    // /Differences and a program without any code map: the glyph names are
+    // looked up in the program's post table. The letters are named there by
+    // their place in the standard list, the rest by name.
+    {
+        ttfwriter::Font named = design;
+        named.codeMaps.clear();
+        for (ttfwriter::Glyph& g : named.glyphs) {
+            if (g.name.size() == 1) g.standardName = g.name[0] - 29;
+        }
+        std::map<char32_t, int> codeOf;
+        std::string differences, widths;
+        std::vector<std::string> operands;
+        for (const char* sample : {kLines[0], kLines[2]}) {
+            std::vector<int> codes;
+            for (char32_t c : characters(sample)) {
+                if (!codeOf.count(c)) {
+                    const int code = 1 + static_cast<int>(codeOf.size());
+                    const int glyph = samplefont::glyphOf(design, c);
+                    codeOf[c] = code;
+                    differences += " /" + names[static_cast<size_t>(glyph)];
+                    widths += std::to_string(advanceOf(glyph)) + " ";
+                }
+                codes.push_back(codeOf[c]);
+            }
+            operands.push_back(literalOf(codes));
+        }
+        const std::string f = w.addFont("/Subtype /TrueType /BaseFont /AAAAAC+SampleBlock /Encoding << /Type /Encoding "
+                                        "/Differences [1" + differences + "] >> /FirstChar 1 /LastChar " +
+                                        std::to_string(codeOf.size()) + " /Widths [" + widths + "] /FontDescriptor " +
+                                        descriptor("AAAAAC+SampleBlock", 32, w.addFontFile(ttfwriter::write(named))));
+        section("A simple font with /Differences", "The program has no code map: glyph names, through the names in its post table.");
+        for (const std::string& operand : operands) line(f, operand);
+    }
+
+    // Composite fonts. A CID is a glyph number, or /CIDToGIDMap says which
+    // glyph it is; the program needs no code map and has none.
+    for (int mapped = 0; mapped < 2; ++mapped) {
+        ttfwriter::Font program = design;
+        program.codeMaps.clear();
+        program.postFormat = 3;
+        program.longOffsets = mapped == 0;
+        program.compactPoints = mapped == 0;
+        std::map<int, char32_t> text;
+        std::map<int, int> glyphOfCid;
+        std::vector<std::string> operands;
+        for (const char* sample : kLines) {
+            std::string operand = "<";
+            for (char32_t c : characters(sample)) {
+                // With a map the CIDs are the characters' own numbers.
+                const int glyph = samplefont::glyphOf(design, c), cid = mapped ? static_cast<int>(c) : glyph;
+                text[cid] = c;
+                glyphOfCid[cid] = glyph;
+                operand += hex4(static_cast<char32_t>(cid));
+            }
+            operands.push_back(operand + ">");
+        }
+        std::string widths, cidToGid;
+        for (const auto& [cid, glyph] : glyphOfCid) {
+            widths += " " + std::to_string(cid) + " [" + std::to_string(advanceOf(glyph)) + "]";
+            if (mapped) {
+                cidToGid.resize(2 * static_cast<size_t>(cid) + 2, '\0');
+                cidToGid[2 * static_cast<size_t>(cid)] = static_cast<char>(glyph >> 8);
+                cidToGid[2 * static_cast<size_t>(cid) + 1] = static_cast<char>(glyph & 0xFF);
+            }
+        }
+        pdfwriter::CompositeFont font;
+        font.baseFont = mapped ? "AAAAAE+SampleBlock" : "AAAAAD+SampleBlock";
+        font.flags = 4;
+        font.descriptorEntries = "/FontFile2 " + w.addFontFile(ttfwriter::write(program));
+        font.cidEntries = "/DW 600 /W [" + widths + " ]";
+        if (mapped) font.cidEntries += " /CIDToGIDMap " + w.addStream("", cidToGid);
+        font.toUnicode = unicodeMap(text, 4);
+        const std::string f = w.addFont(font);
+        section(mapped ? "A composite font with a /CIDToGIDMap" : "A composite font with Identity-H",
+                mapped ? "The CIDs are the characters' numbers, and a stream in the file gives each its glyph."
+                       : "The CIDs are the glyph numbers of the program, which has no code map.");
+        for (const std::string& operand : operands) line(f, operand);
+    }
+}
+
 // The object that holds a page's content, in a file from the writer.
 int contentObject(const std::string& pdf, int pageIndex) {
     auto doc = minipdf::pdf::Document::fromBytes(pdf);
@@ -1428,6 +1743,12 @@ std::string broken(const std::string& kind, Mode mode, Filters filters) {
         // that in a plain file the codes of its first half survive. A
         // compressed map loses them all.
         return pdfwriter::corruptStream(good, fontStreamObject(good, 0, "AAAAAB+Sample-Bold", "ToUnicode"));
+    }
+    // One that damages the page of embedded TrueType fonts.
+    if (kind == "badfont") {
+        trueTypeSample(w, FontFault::Damaged);
+        apply(w, mode, filters);
+        return w.build();
     }
     // And two that damage the page of CMaps.
     if (kind == "badcode") {
@@ -1544,7 +1865,9 @@ int main(int argc, char** argv) {
     const std::string kind = args.empty() ? "" : args[0];
 
     std::string bytes;
-    if (kind == "broken" && args.size() == 3) {
+    if (kind == "font" && args.size() == 2) {
+        bytes = ttfwriter::write(samplefont::make());
+    } else if (kind == "broken" && args.size() == 3) {
         bytes = broken(args[1], mode, filters);
         if (bytes.empty()) {
             std::fprintf(stderr, "mkpdf: there is no kind of damage called %s\n\n%s", args[1].c_str(), kUsage);
@@ -1564,6 +1887,10 @@ int main(int argc, char** argv) {
             compositeSample(w);
         } else if (kind == "cmaps" && args.size() == 2) {
             cmapSample(w);
+        } else if (kind == "sizes" && args.size() == 2) {
+            sizesSample(w);
+        } else if (kind == "truetype" && args.size() == 2) {
+            trueTypeSample(w);
         } else if (kind == "book" && args.size() == 3) {
             const int pages = std::atoi(args[1].c_str());
             if (pages < 1 || pages > 100000) {

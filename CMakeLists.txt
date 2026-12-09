@@ -29,6 +29,7 @@ add_library(minipdf_core STATIC
   src/font/builtin.cpp
   src/font/glyphnames.cpp
   src/font/metrics.cpp
+  src/font/truetype.cpp
   src/pdf/cmap.cpp
   src/pdf/content.cpp
   src/pdf/document.cpp
@@ -40,10 +41,12 @@ add_library(minipdf_core STATIC
   src/pdf/parser.cpp
   src/pdf/repair.cpp
   src/pdf/text.cpp
+  src/render/flatten.cpp
   src/render/glyphcache.cpp
   src/render/pixmap.cpp
   src/render/raster.cpp
   src/render/renderer.cpp
+  src/render/stroke.cpp
   src/view/viewer.cpp
 )
 target_include_directories(minipdf_core PUBLIC src)
@@ -60,7 +63,8 @@ add_executable(minipdf src/app/main.cpp)
 target_link_libraries(minipdf PRIVATE minipdf_app)
 
 # Test tools: a PDF writer and a program that writes sample files with it.
-add_library(pdfwriter STATIC tools/pdfwriter.cpp tools/deflate.cpp tools/encoders.cpp)
+add_library(pdfwriter STATIC tools/pdfwriter.cpp tools/deflate.cpp tools/encoders.cpp tools/ttfwriter.cpp
+  tools/samplefont.cpp)
 target_include_directories(pdfwriter PUBLIC tools)
 target_link_libraries(pdfwriter PUBLIC minipdf_core)
 
@@ -82,6 +86,8 @@ add_executable(minipdf_tests
   tests/test_text.cpp
   tests/test_composite.cpp
   tests/test_packed.cpp
+  tests/test_truetype.cpp
+  tests/test_glyphdraw.cpp
 )
 target_link_libraries(minipdf_tests PRIVATE minipdf_app pdfwriter)
 # The Flate code is all written here. Where zlib is installed, the tests also
@@ -245,6 +251,39 @@ add_test(NAME broken_read_badcmap_flate COMMAND minipdf --no-window ${CMAKE_BINA
 set_tests_properties(broken_read_badcmap_flate PROPERTIES FIXTURES_REQUIRED broken_badcmap_flate
   PASS_REGULAR_EXPRESSION "not supported yet \\(its CMap cannot be read: its compressed data.*204 character codes in fonts that cannot be placed yet.*warnings   font /F3 \\(Sample-Regular\\) has a CMap that cannot be read \\(its compressed data.*\\): its text is left out.*Four bytes for .*THE COLUMNS OF A")
 
+# The page of embedded TrueType fonts: every program is read, each font is
+# matched to its glyphs by another rule, the outlines can be printed, and
+# the page is drawn from them. Then the same page with the glyph data of its
+# first font overwritten half way: the glyphs before the damage read and are
+# drawn, the others say why they do not and show in the built-in font, and
+# asking for the outline of one of those ends the script with status 1.
+add_test(NAME truetype_write COMMAND mkpdf truetype ${CMAKE_BINARY_DIR}/sample-truetype.pdf)
+set_tests_properties(truetype_write PROPERTIES FIXTURES_SETUP truetype)
+add_test(NAME truetype_read COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/sample-truetype.pdf -e
+  "dump; text; font F2; font F4; font F5; font F6; font F7; font F8; outlines F2 30; outlines F7; save ${CMAKE_BINARY_DIR}/sample-truetype.png 100")
+set_tests_properties(truetype_read PROPERTIES FIXTURES_REQUIRED truetype
+  PASS_REGULAR_EXPRESSION "embedded TrueType program read \\(101 glyphs\\), drawn from the program.*29 runs, 1663 glyphs.*warnings   none.*sphinx of black quartz!.*glyphs by  the names of the encoding, by the program's Unicode code map.*glyphs by  the codes, by the program's symbol code map.*glyphs by  the names of the encoding, by the program's Macintosh code map.*glyphs by  the names of the encoding, by the program's glyph names.*glyphs by  the CIDs, which are the program's glyph numbers.*glyphs by  the CIDs, by the /CIDToGIDMap of the file.*glyph 30 \"A\": advance 600, 3 contours, 12 points, box 48 -12 552 711\n  M 48 16 L 271 711 L 357 683 L 134 -12 Z.*101 glyphs, 0 of them cannot be read")
+add_test(NAME truetype_write_packed COMMAND mkpdf --packed truetype ${CMAKE_BINARY_DIR}/sample-truetype-packed.pdf)
+set_tests_properties(truetype_write_packed PROPERTIES FIXTURES_SETUP truetype_packed)
+add_test(NAME truetype_read_packed COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/sample-truetype-packed.pdf -e "info; dump; outlines F2; outlines F8")
+set_tests_properties(truetype_read_packed PROPERTIES FIXTURES_REQUIRED truetype_packed
+  PASS_REGULAR_EXPRESSION "packed in object streams.*29 runs, 1663 glyphs.*warnings   none.*101 glyphs, 0 of them cannot be read.*101 glyphs, 0 of them cannot be read")
+# The page of one embedded font at mixed sizes, 72 points down to 4, with
+# raised footnote marks: all of it is drawn from the program.
+add_test(NAME sizes_write COMMAND mkpdf sizes ${CMAKE_BINARY_DIR}/sample-sizes.pdf)
+set_tests_properties(sizes_write PROPERTIES FIXTURES_SETUP sizes)
+add_test(NAME sizes_read COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/sample-sizes.pdf -e
+  "dump; text; save ${CMAKE_BINARY_DIR}/sample-sizes.png 100")
+set_tests_properties(sizes_read PROPERTIES FIXTURES_REQUIRED sizes
+  PASS_REGULAR_EXPRESSION "fonts      /F1  SampleBlock, TrueType, WinAnsiEncoding, widths from the file, embedded TrueType program read \\(101 glyphs\\), drawn from the program\n  text       35 runs, 1254 glyphs\n  not drawn  nothing: everything on the page was drawn\n  warnings   none.*72.00    0.0  /F1    #000000  \"Type Sizes\".*404.00    6.00    0.0  /F1    #000000  \"1\".*4.00    0.0  /F1    #000000  \"5  4 pt: Footnotes are set this small.*#737373  \"6 pt in grey.*Type Sizes\nHeading at 48\n")
+add_test(NAME font_write COMMAND mkpdf font ${CMAKE_BINARY_DIR}/sample-font.ttf)
+add_test(NAME broken_write_badfont COMMAND mkpdf broken badfont ${CMAKE_BINARY_DIR}/broken-badfont.pdf)
+set_tests_properties(broken_write_badfont PROPERTIES FIXTURES_SETUP broken_badfont)
+add_test(NAME broken_read_badfont COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/broken-badfont.pdf -e "dump; text; outlines F2; outlines F4")
+set_tests_properties(broken_read_badfont PROPERTIES FIXTURES_REQUIRED broken_badfont
+  PASS_REGULAR_EXPRESSION "29 runs, 1663 glyphs.*not drawn  112 glyphs that cannot be read from the font's program \\(shown in the built-in font\\).*sphinx of black quartz!.*glyph 30 \"A\": advance 600, 3 contours, 12 points.*cannot be read: .*101 glyphs, 65 of them cannot be read.*101 glyphs, 0 of them cannot be read")
+add_exit_1_test(badfont "outlines F2 30; outlines F2 60" "^minipdf: outlines: glyph 60 cannot be read: it names glyph 5480 as a part, and the font has only 101 glyphs")
+
 # Where Ghostscript and Python are installed: every glyph of the sample
 # pages must be where Ghostscript puts it, advance as far and stand for the
 # same text; and the tables of the standard fonts in the source must be what
@@ -263,6 +302,10 @@ if(GHOSTSCRIPT AND PYTHON3)
     $<TARGET_FILE:minipdf> ${CMAKE_BINARY_DIR}/sample-composite.pdf)
   set_tests_properties(composite_ghostscript PROPERTIES FIXTURES_REQUIRED composite
     PASS_REGULAR_EXPRESSION "2202 glyphs compared with Ghostscript: 0 differ.* 9 compared by text and start only")
+  add_test(NAME sizes_ghostscript COMMAND ${PYTHON3} ${CMAKE_SOURCE_DIR}/tests/compare_with_ghostscript.py
+    $<TARGET_FILE:minipdf> ${CMAKE_BINARY_DIR}/sample-sizes.pdf)
+  set_tests_properties(sizes_ghostscript PROPERTIES FIXTURES_REQUIRED sizes
+    PASS_REGULAR_EXPRESSION "1254 glyphs compared with Ghostscript: 0 differ")
   add_test(NAME cmaps_ghostscript COMMAND ${PYTHON3} ${CMAKE_SOURCE_DIR}/tests/compare_with_ghostscript.py
     $<TARGET_FILE:minipdf> ${CMAKE_BINARY_DIR}/sample-cmaps.pdf)
   set_tests_properties(cmaps_ghostscript PROPERTIES FIXTURES_REQUIRED cmaps
@@ -285,6 +328,19 @@ if(GHOSTSCRIPT AND PYTHON3)
     $<TARGET_FILE:minipdf>)
   set_tests_properties(composite_word_spacing_ghostscript PROPERTIES
     PASS_REGULAR_EXPRESSION "word spacing leaves two-byte codes alone in both")
+  # The TrueType reader against Ghostscript's two: every outline of the
+  # sample font, and a PDF that Ghostscript writes with the font in it.
+  add_test(NAME truetype_ghostscript COMMAND ${PYTHON3} ${CMAKE_SOURCE_DIR}/tests/truetype_with_ghostscript.py
+    $<TARGET_FILE:minipdf> $<TARGET_FILE:mkpdf>)
+  set_tests_properties(truetype_ghostscript PROPERTIES
+    PASS_REGULAR_EXPRESSION "97 glyphs \\(398 contours, 2352 points\\) compared with Ghostscript's reader: 0 differ.*101 glyphs \\(413 contours, 2532 points\\) compared with FreeType in Ghostscript: 0 differ.*5 other layouts of the font read alike.*122 characters of a PDF written by Ghostscript have the outlines of the sample font.*TrueType outlines are read as Ghostscript reads them")
+  # The drawing of the sample font against Ghostscript's: every glyph
+  # filled as a shape, and the lines of the sample page and of the page of
+  # sizes as text.
+  add_test(NAME truetype_drawing_ghostscript COMMAND ${PYTHON3} ${CMAKE_SOURCE_DIR}/tests/truetype_drawing_with_ghostscript.py
+    $<TARGET_FILE:minipdf> $<TARGET_FILE:mkpdf>)
+  set_tests_properties(truetype_drawing_ghostscript PROPERTIES
+    PASS_REGULAR_EXPRESSION "94 glyphs at 100 points, filled as shapes by Ghostscript.*16 lines of the sample page in 6 embedded fonts.*21 lines of the page of sizes, 4 to 72 points.*embedded TrueType fonts are drawn as Ghostscript draws them")
   add_test(NAME font_tables_ghostscript COMMAND ${PYTHON3} ${CMAKE_SOURCE_DIR}/scripts/make_font_tables.py --check
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 endif()

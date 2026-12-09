@@ -20,6 +20,8 @@ namespace {
 // Bits of the font descriptor's /Flags.
 const int kFixedPitch = 1 << 0;
 const int kSerif = 1 << 1;
+const int kSymbolic = 1 << 2;
+const int kNonsymbolic = 1 << 5;
 const int kItalic = 1 << 6;
 const int kForceBold = 1 << 18;
 
@@ -92,6 +94,164 @@ font::Style styleOf(Document& doc, const std::string& baseFont, const Dict& desc
 
 bool hasProgram(const Dict& descriptor) {
     return descriptor.has("FontFile") || descriptor.has("FontFile2") || descriptor.has("FontFile3");
+}
+
+// The TrueType program a font descriptor carries: /FontFile2, or /FontFile3
+// of the kind OpenType, which may have TrueType outlines in it. The other
+// kinds of program (Type 1, CFF) are not read yet. A program that is damaged
+// is read as far as it goes, and the font says what is wrong with it.
+void readProgram(Document& doc, const Dict& descriptor, Font& font) {
+    Object file = doc.get(descriptor, "FontFile2");
+    if (!file.isStream()) {
+        if (descriptor.has("FontFile2")) {
+            font.programTrouble.push_back("its /FontFile2 is not a stream in the file");
+            return;
+        }
+        file = doc.get(descriptor, "FontFile3");
+        if (!file.isStream() || !doc.get(file.asDict(), "Subtype").isName("OpenType")) return;
+    }
+    std::string storage, damage, why;
+    std::string_view data;
+    try {
+        data = doc.streamData(file, storage, &damage);
+    } catch (const PdfError& error) {
+        font.programTrouble.push_back(error.what());
+        return;
+    }
+    // The program keeps its bytes: what was unpacked is handed over, and
+    // what lies in the file as it is, is copied.
+    const bool unpacked = !storage.empty() && data.data() == storage.data() && data.size() == storage.size();
+    font.program = font::TrueType::read(unpacked ? std::move(storage) : std::string(data), &why);
+    if (!damage.empty()) font.programTrouble.push_back(damage);
+    if (!font.program) {
+        font.programTrouble.push_back(why);
+        return;
+    }
+    for (const std::string& problem : font.program->problems()) font.programTrouble.push_back(problem);
+}
+
+// The code Mac OS Roman has for a glyph name, or -1.
+int macRomanCode(const std::string& glyphName) {
+    static const std::map<std::string, int> codes = [] {
+        std::map<std::string, int> made;
+        const char* const* table = baseEncoding("MacRomanEncoding");
+        for (int c = 0; c < 256; ++c) {
+            if (table[c]) made.emplace(table[c], c);
+        }
+        return made;
+    }();
+    const auto found = codes.find(glyphName);
+    return found != codes.end() ? found->second : -1;
+}
+
+// The glyph a TrueType program has for a character, by the first of its
+// Unicode code maps that knows it.
+int unicodeGlyph(const font::TrueType& program, char32_t character) {
+    static const int kMaps[][2] = {{3, 10}, {3, 1}, {0, 6}, {0, 4}, {0, 3}, {0, 2}, {0, 1}, {0, 0}};
+    for (const auto& map : kMaps) {
+        const int glyph = program.glyphFor(map[0], map[1], character);
+        if (glyph != 0) return glyph;
+    }
+    return 0;
+}
+
+bool hasUnicodeMap(const font::TrueType& program) {
+    return program.hasCodeMap(3, 10) || program.hasCodeMap(3, 1) || program.hasCodeMap(0, 6) || program.hasCodeMap(0, 4) ||
+           program.hasCodeMap(0, 3) || program.hasCodeMap(0, 2) || program.hasCodeMap(0, 1) || program.hasCodeMap(0, 0);
+}
+
+// The glyph for a code in a program's symbol code map, which has the codes
+// as they are or moved up to U+F000, U+F100 or U+F200.
+int symbolGlyph(const font::TrueType& program, uint32_t code) {
+    for (uint32_t base : {0u, 0xF000u, 0xF100u, 0xF200u}) {
+        const int glyph = program.glyphFor(3, 0, base + code);
+        if (glyph != 0) return glyph;
+    }
+    return 0;
+}
+
+// Which glyph of its embedded TrueType program each code of a simple font
+// draws. `names` has the glyph name of each code, as the font's encoding
+// and /Differences give it; `named` says that the file gave the encoding
+// and it is not merely assumed.
+//
+// PDF has two rules. A font that is not symbolic and names an encoding goes
+// by glyph names: the name's character in the program's Unicode map, else
+// the name's Mac OS Roman code in its Macintosh map, else the name itself
+// in its post table. Any other font goes by the code alone, in the symbol
+// map or else the Macintosh one. Where that finds nothing, what else the
+// file and the program offer is tried, since many files set the flags
+// wrongly: the names for a font flagged symbolic, and the code as a
+// character where a Unicode map is all the program has.
+void matchGlyphs(Font& font, const std::string names[256], bool named, bool symbolic) {
+    const font::TrueType& program = *font.program;
+    const bool unicodeMap = hasUnicodeMap(program), macMap = program.hasCodeMap(1, 0), symbolMap = program.hasCodeMap(3, 0);
+    const bool byName = named && !symbolic;
+    auto glyphOfName = [&](const std::string& name) {
+        if (name.empty()) return 0;
+        int glyph = 0;
+        const char32_t character = glyphNameToUnicode(name);
+        if (character != 0) glyph = unicodeGlyph(program, character);
+        const int macCode = macRomanCode(name);
+        if (glyph == 0 && macCode >= 0) glyph = program.glyphFor(1, 0, static_cast<uint32_t>(macCode));
+        if (glyph == 0) glyph = program.glyphByName(name);
+        return glyph;
+    };
+    for (uint32_t code = 0; code < 256; ++code) {
+        int glyph = 0;
+        if (byName) {
+            glyph = glyphOfName(names[code]);
+            if (glyph == 0 && !unicodeMap && !macMap) glyph = symbolGlyph(program, code);
+        } else {
+            glyph = symbolGlyph(program, code);
+            if (glyph == 0) glyph = program.glyphFor(1, 0, code);
+            if (glyph == 0 && named) glyph = glyphOfName(names[code]);
+            if (glyph == 0 && !symbolMap && !macMap) glyph = unicodeGlyph(program, code);
+        }
+        font.glyph[code] = static_cast<uint16_t>(glyph);
+    }
+    if (byName) {
+        font.glyphSource = unicodeMap ? "the names of the encoding, by the program's Unicode code map"
+                           : macMap ? "the names of the encoding, by the program's Macintosh code map"
+                           : program.hasGlyphNames() ? "the names of the encoding, by the program's glyph names"
+                           : symbolMap ? "the codes, by the program's symbol code map (it has no other)"
+                                       : "nothing: the program has no code map and no glyph names";
+    } else {
+        font.glyphSource = symbolMap ? "the codes, by the program's symbol code map"
+                           : macMap ? "the codes, by the program's Macintosh code map"
+                           : unicodeMap ? "the codes, by the program's Unicode code map (it has no other)"
+                                        : "nothing: the program has no code map";
+    }
+}
+
+// The glyph for each CID of a CID font with a TrueType program: the CID
+// itself, unless /CIDToGIDMap is a stream of two bytes for each CID.
+void readCidToGlyph(Document& doc, const Dict& cidFont, Font& font) {
+    Object map = doc.get(cidFont, "CIDToGIDMap");
+    font.glyphSource = "the CIDs, which are the program's glyph numbers";
+    if (!map.isStream()) {
+        if (map.isName() && !map.isName("Identity")) {
+            font.programTrouble.push_back("its /CIDToGIDMap is /" + map.asName() + ", which is not a map: the CIDs are taken as glyph numbers");
+        }
+        return;
+    }
+    std::string storage, damage;
+    std::string_view data;
+    try {
+        data = doc.streamData(map, storage, &damage);
+    } catch (const PdfError& error) {
+        damage = error.what();
+    }
+    const size_t count = std::min<size_t>(data.size() / 2, 65536);
+    font.cidIsGlyph = false;
+    font.cidToGlyph.resize(count);
+    for (size_t cid = 0; cid < count; ++cid) {
+        font.cidToGlyph[cid] = static_cast<uint16_t>((static_cast<uint8_t>(data[2 * cid]) << 8) | static_cast<uint8_t>(data[2 * cid + 1]));
+    }
+    font.glyphSource = "the CIDs, by the /CIDToGIDMap of the file (" + std::to_string(count) + " CIDs)";
+    if (!damage.empty()) {
+        font.programTrouble.push_back("its /CIDToGIDMap is damaged (" + damage + "): the CIDs it no longer has get no glyph");
+    }
 }
 
 // The character to draw for the text a /ToUnicode map gives a code. A
@@ -348,6 +508,8 @@ void loadComposite(Document& doc, const Dict& dict, Font& font) {
     const Dict& descriptor = descriptorObject.asDict();
     font.embedded = hasProgram(descriptor);
     font.style = styleOf(doc, font.baseFont, descriptor);
+    readProgram(doc, descriptor, font);
+    if (font.program) readCidToGlyph(doc, cidFont, font);
 
     font.widthSource = "the file";
     if (!readCidWidths(doc, cidFont, font)) {
@@ -359,8 +521,10 @@ void loadComposite(Document& doc, const Dict& dict, Font& font) {
                                 "are placed as the default says");
     }
 
-    // Nothing but the /ToUnicode map says what a CID is: the font program,
-    // which could, is not read yet.
+    // Nothing but the /ToUnicode map says what a CID is. A font program
+    // could, but the embedded one is only asked for its shapes: with one,
+    // the glyphs are drawn whatever the map says, and it is the text alone
+    // that is missing.
     const TextMap text = readToUnicode(doc, dict);
     for (const auto& [code, characters] : text.map.text) {
         Font::Character& c = font.character[code];
@@ -368,20 +532,21 @@ void loadComposite(Document& doc, const Dict& dict, Font& font) {
         for (char32_t ch : characters) appendUtf8(c.text, ch);
     }
     font.toUnicode = !font.character.empty();
-    const char* const consequence = "are placed but shown as boxes, and their text cannot be read";
+    const bool drawn = font.drawnFromProgram();
+    const char* const consequence = drawn ? "are drawn from the font's program, but their text cannot be read"
+                                          : "are placed but shown as boxes, and their text cannot be read";
+    std::vector<std::string>& said = drawn ? font.remarks : font.problems;
     if (!text.present) {
         font.encoding += ", no /ToUnicode map";
-        font.problems.push_back(std::string("does not say what its characters are (it has no /ToUnicode map): they ") +
-                                consequence);
+        said.push_back(std::string("does not say what its characters are (it has no /ToUnicode map): they ") + consequence);
     } else if (!font.toUnicode) {
         font.encoding += ", /ToUnicode map unreadable";
-        font.problems.push_back("has a /ToUnicode map that cannot be read (" + text.problem + "): its characters " +
-                                consequence);
+        said.push_back("has a /ToUnicode map that cannot be read (" + text.problem + "): its characters " + consequence);
     } else {
         font.encoding += ", text from its /ToUnicode map";
         if (!text.whole) {
-            font.problems.push_back("has a damaged /ToUnicode map (" + text.problem + "): the characters it does not give " +
-                                    consequence);
+            said.push_back("has a damaged /ToUnicode map (" + text.problem + "): the characters it does not give " +
+                           consequence);
         }
     }
 }
@@ -438,6 +603,21 @@ char32_t Font::shapeOf(uint32_t code, int bytes) const {
     return found ? found->shape : 0;
 }
 
+int Font::glyphOf(uint32_t cid) const {
+    if (!program) return 0;
+    uint32_t glyphNumber;
+    if (!composite) glyphNumber = glyph[cid & 0xFF];
+    else if (cidIsGlyph) glyphNumber = cid;
+    else glyphNumber = cid < cidToGlyph.size() ? cidToGlyph[cid] : 0;
+    return glyphNumber < static_cast<uint32_t>(program->glyphCount()) ? static_cast<int>(glyphNumber) : 0;
+}
+
+bool Font::drawnFromProgram() const {
+    if (!program) return false;
+    if (composite) return true;
+    return std::any_of(std::begin(glyph), std::end(glyph), [](uint16_t g) { return g != 0; });
+}
+
 const std::string& Font::textOf(uint32_t code, int bytes) const {
     static const std::string nothing;
     if (!composite) return text[code & 0xFF];
@@ -452,7 +632,18 @@ std::string Font::describe() const {
         return out + ", not supported yet" + (whyNot.empty() ? "" : " (" + whyNot + ")") + ": its text is left out";
     }
     out += ", " + encoding + ", widths from " + widthSource;
-    out += embedded ? ", embedded program not read yet" : ", not embedded";
+    if (!embedded) {
+        out += ", not embedded";
+    } else if (program) {
+        out += std::string(", embedded TrueType program read") + (programTrouble.empty() ? "" : " in part") + " (" +
+               std::to_string(program->glyphCount()) + (program->glyphCount() == 1 ? " glyph" : " glyphs") +
+               (programTrouble.empty() ? "" : "; " + programTrouble.front()) + ")";
+    } else if (!programTrouble.empty()) {
+        out += ", embedded program cannot be read (" + programTrouble.front() + ")";
+    } else {
+        out += ", embedded program not read yet";
+    }
+    if (drawnFromProgram()) return out + ", drawn from the program";
     out += ", drawn with built-in ";
     out += style.mono ? "mono" : "sans";
     if (style.bold) out += " bold";
@@ -486,6 +677,7 @@ std::shared_ptr<const Font> loadFont(Document& doc, const Object& fontObject) {
     const Dict& descriptor = descriptorObject.asDict();
     const int flags = static_cast<int>(doc.get(descriptor, "Flags").asInt(0));
     font->embedded = hasProgram(descriptor);
+    readProgram(doc, descriptor, *font);
 
     const font::StandardFont standard = font::findStandardFont(base);
     font->style = styleOf(doc, base, descriptor);
@@ -494,9 +686,11 @@ std::shared_ptr<const Font> loadFont(Document& doc, const Object& fontObject) {
     // then the changes /Differences makes to it.
     Object encoding = doc.get(dict, "Encoding");
     const char* const* table = nullptr;
+    bool named = encoding.isDict();   // false: the file leaves the encoding to the font program
     if (encoding.isName()) {
         table = baseEncoding(encoding.asName());
         if (table) font->encoding = encoding.asName();
+        named = table != nullptr;
     } else if (encoding.isDict()) {
         Object baseName = doc.get(encoding.asDict(), "BaseEncoding");
         table = baseEncoding(baseName.asName());
@@ -532,6 +726,13 @@ std::shared_ptr<const Font> loadFont(Document& doc, const Object& fontObject) {
         if (!renamed.empty()) font->encoding += " with /Differences";
     }
     for (const auto& [code, name] : renamed) font->unicode[code] = characterOf(name, standard);
+
+    if (font->program) {
+        std::string names[256];
+        for (int c = 0; c < 256; ++c) names[c] = table[c] ? table[c] : "";
+        for (const auto& [code, name] : renamed) names[code] = name;
+        matchGlyphs(*font, names, named, (flags & kSymbolic) && !(flags & kNonsymbolic));
+    }
 
     // What text each code stands for: the /ToUnicode map says, where there
     // is one; else the glyph's character does.

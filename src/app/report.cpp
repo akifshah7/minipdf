@@ -147,6 +147,10 @@ void printPageDump(Viewer& viewer, int pageIndex, std::ostream& out) {
         gaps.push_back(plural(c->glyphsWithoutShape, "glyph", "glyphs") +
                        " with no shape in the built-in font (shown as boxes)");
     }
+    if (c->glyphsStoodInFor > 0) {
+        gaps.push_back(plural(c->glyphsStoodInFor, "glyph", "glyphs") +
+                       " that cannot be read from the font's program (shown in the built-in font)");
+    }
     if (c->glyphsLeftOut > 0) {
         gaps.push_back(plural(c->glyphsLeftOut, "character code", "character codes") + " in fonts that cannot be placed yet");
     }
@@ -206,6 +210,170 @@ void printPageGlyphs(Viewer& viewer, int pageIndex, std::ostream& out) {
             out << line << quoted(pdf::runText(one)) << (run.vertical ? "  down" : "") << "\n";
         }
     }
+}
+
+namespace {
+
+// The font a page's resources have under a name, with its program; null,
+// with the reason, when there is none to print.
+std::shared_ptr<const pdf::Font> fontWithProgram(Viewer& viewer, int pageIndex, std::string name, std::string* error) {
+    if (!name.empty() && name[0] == '/') name.erase(0, 1);
+    std::shared_ptr<const pdf::PageContent> c = viewer.content(pageIndex);
+    const auto found = c->fonts.find(name);
+    if (found == c->fonts.end() || !found->second) {
+        std::string have;
+        for (const auto& [resource, font] : c->fonts) have += (have.empty() ? "/" : ", /") + resource;
+        *error = "page " + std::to_string(pageIndex + 1) + " uses no font /" + name +
+                 (have.empty() ? " (it uses none)" : " (it uses " + have + ")");
+        return nullptr;
+    }
+    const std::shared_ptr<const pdf::Font>& font = found->second;
+    if (!font->program) {
+        *error = "font /" + name + " has no font program that can be read: " +
+                 (!font->embedded ? "the file does not embed one"
+                  : !font->programTrouble.empty() ? font->programTrouble.front()
+                                                  : "the one the file embeds is not TrueType");
+        return nullptr;
+    }
+    return font;
+}
+
+std::string codeMapName(const font::TrueType::CodeMap& map) {
+    std::string name;
+    if (map.platform == 0) name = "Unicode";
+    else if (map.platform == 1 && map.encoding == 0) name = "Macintosh Roman";
+    else if (map.platform == 3 && map.encoding == 0) name = "Windows symbol";
+    else if (map.platform == 3 && map.encoding == 1) name = "Windows Unicode";
+    else if (map.platform == 3 && map.encoding == 10) name = "Windows Unicode beyond U+FFFF";
+    else name = "other";
+    name += " (platform " + std::to_string(map.platform) + ", encoding " + std::to_string(map.encoding) + "), format " +
+            std::to_string(map.format);
+    if (!map.readable) name += ", not read";
+    return name;
+}
+
+std::string pointText(Point p) { return formatNumber(p.x, 4) + " " + formatNumber(p.y, 4); }
+
+// One glyph of a program: a line about it, then its contours.
+bool printGlyph(const font::TrueType& program, int index, std::ostream& out, std::string* why) {
+    font::TrueType::Glyph glyph;
+    std::string reason;
+    out << "glyph " << index;
+    const std::string_view name = program.glyphName(index);
+    if (!name.empty()) out << " " << quoted(std::string(name));
+    if (!program.glyph(index, glyph, &reason)) {
+        out << ": cannot be read: " << reason << "\n";
+        if (why) *why = reason;
+        return false;
+    }
+    out << ": advance " << program.advance(index);
+    if (glyph.outline.empty()) {
+        out << ", no outline\n";
+        return true;
+    }
+    out << ", " << plural(static_cast<size_t>(glyph.contours), "contour", "contours") << ", "
+        << plural(static_cast<size_t>(glyph.points), "point", "points");
+    if (!glyph.components.empty()) {
+        out << ", made of " << (glyph.components.size() == 1 ? "glyph" : "glyphs");
+        for (size_t i = 0; i < glyph.components.size(); ++i) out << (i ? ", " : " ") << glyph.components[i];
+    }
+    out << ", box " << rectText(glyph.box) << "\n";
+    size_t point = 0;
+    for (font::Outline::Op op : glyph.outline.ops) {
+        const Point* p = glyph.outline.points.data() + point;
+        switch (op) {
+            case font::Outline::Op::Move:
+                out << "  M " << pointText(p[0]);
+                point += 1;
+                break;
+            case font::Outline::Op::Line:
+                out << " L " << pointText(p[0]);
+                point += 1;
+                break;
+            case font::Outline::Op::Quad:
+                out << " Q " << pointText(p[0]) << " " << pointText(p[1]);
+                point += 2;
+                break;
+            case font::Outline::Op::Close:
+                out << " Z\n";
+                break;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
+bool printFontProgram(Viewer& viewer, int pageIndex, const std::string& name, std::ostream& out, std::string* error) {
+    const std::shared_ptr<const pdf::Font> font = fontWithProgram(viewer, pageIndex, name, error);
+    if (!font) return false;
+    const font::TrueType& program = *font->program;
+    out << "font /" << (name[0] == '/' ? name.substr(1) : name) << "  " << font->describe() << "\n";
+    out << "  program    TrueType, " << program.size() << " bytes, " << plural(static_cast<size_t>(program.glyphCount()), "glyph", "glyphs")
+        << ", " << program.unitsPerEm() << " units to the em\n";
+    out << "  box        " << rectText(program.box()) << ", ascent " << program.ascent() << ", descent " << program.descent()
+        << "\n";
+    out << "  tables     ";
+    for (size_t i = 0; i < program.tables().size(); ++i) {
+        const font::TrueType::Table& t = program.tables()[i];
+        std::string tag = t.tag;
+        for (char& c : tag) {
+            if (c < 32 || c > 126) c = '?';
+        }
+        out << (i ? ", " : "") << "'" << tag << "' " << t.length;
+        if (t.present < t.length) out << " (" << t.present << " there)";
+    }
+    out << " (bytes)\n";
+    out << "  code maps  ";
+    if (program.codeMaps().empty()) out << "none\n";
+    for (size_t i = 0; i < program.codeMaps().size(); ++i) {
+        out << (i ? "             " : "") << codeMapName(program.codeMaps()[i]) << "\n";
+    }
+    size_t named = 0;
+    for (int g = 0; g < program.glyphCount(); ++g) named += !program.glyphName(g).empty();
+    out << "  names      " << (named == 0 ? std::string("none") : plural(named, "glyph has", "glyphs have") + " a name") << "\n";
+    printWarnings(font->programTrouble, "  problems   ", "             ", out);
+    out << "  glyphs by  " << font->glyphSource << "\n";
+    if (font->composite) return true;
+
+    size_t used = 0;
+    for (int code = 0; code < 256; ++code) used += font->glyph[code] != 0;
+    out << "  codes      " << plural(used, "code has", "codes have") << " a glyph\n";
+    if (used == 0) return true;
+    char line[160];
+    std::snprintf(line, sizeof line, "    %4s %6s %8s  %s\n", "code", "glyph", "advance", "name");
+    out << line;
+    for (int code = 0; code < 256; ++code) {
+        const int glyph = font->glyph[code];
+        if (glyph == 0) continue;
+        std::snprintf(line, sizeof line, "    %4d %6d %8d  ", code, glyph, program.advance(glyph));
+        out << line << std::string(program.glyphName(glyph)) << "\n";
+    }
+    return true;
+}
+
+bool printOutlines(Viewer& viewer, int pageIndex, const std::string& name, int glyph, std::ostream& out,
+                   std::string* error) {
+    const std::shared_ptr<const pdf::Font> font = fontWithProgram(viewer, pageIndex, name, error);
+    if (!font) return false;
+    const font::TrueType& program = *font->program;
+    if (glyph >= 0) {
+        std::string why;
+        if (glyph >= program.glyphCount()) {
+            *error = "the program of font /" + (name[0] == '/' ? name.substr(1) : name) + " has no glyph " +
+                     std::to_string(glyph) + "; it has " + std::to_string(program.glyphCount());
+            return false;
+        }
+        if (!printGlyph(program, glyph, out, &why)) {
+            *error = "glyph " + std::to_string(glyph) + " cannot be read: " + why;
+            return false;
+        }
+        return true;
+    }
+    size_t unreadable = 0;
+    for (int g = 0; g < program.glyphCount(); ++g) unreadable += !printGlyph(program, g, out, nullptr);
+    out << plural(static_cast<size_t>(program.glyphCount()), "glyph", "glyphs") << ", " << unreadable << " of them cannot be read\n";
+    return true;
 }
 
 void printTiming(Viewer& viewer, int pageIndex, std::ostream& out) {

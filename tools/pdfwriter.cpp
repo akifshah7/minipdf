@@ -376,16 +376,57 @@ std::string Writer::addFont(const CompositeFont& font) {
     return "F" + std::to_string(fonts_.size());
 }
 
+namespace {
+
+// What stands for a reference to the nth object of Writer::addObject and
+// addStream until the file is built and the object has a number.
+std::string placeholder(size_t n) { return "\x01" + std::to_string(n) + "\x01"; }
+
+}  // namespace
+
+std::string Writer::addObject(const std::string& body) {
+    extras_.push_back({false, body, ""});
+    return placeholder(extras_.size() - 1);
+}
+
+std::string Writer::addStream(const std::string& dictEntries, const std::string& data) {
+    extras_.push_back({true, dictEntries, data});
+    return placeholder(extras_.size() - 1);
+}
+
+std::string Writer::addFontFile(const std::string& fontBytes) {
+    return addStream("/Length1 " + std::to_string(fontBytes.size()), fontBytes);
+}
+
 std::string Writer::build() const {
     RawPdf pdf;
     const int catalog = pdf.reserve();
     const int root = pdf.reserve();
 
+    // The objects fonts refer to, in the order they were added, so that one
+    // can refer to those before it.
+    std::vector<int> extraNumbers;
+    auto withReferences = [&](std::string text) {
+        for (size_t n = 0; n < extraNumbers.size(); ++n) {
+            const std::string mark = placeholder(n);
+            for (size_t at = text.find(mark); at != std::string::npos; at = text.find(mark, at)) {
+                text.replace(at, mark.size(), std::to_string(extraNumbers[n]) + " 0 R");
+            }
+        }
+        return text;
+    };
+    for (const Extra& extra : extras_) {
+        extraNumbers.push_back(extra.stream ? pdf.addStream(withReferences(extra.body), extra.data, flate)
+                                            : pdf.add(withReferences(extra.body)));
+    }
+
     std::string fontEntries;
     for (size_t i = 0; i < fonts_.size(); ++i) {
-        std::string entries = fonts_[i].entries;
+        std::string entries = withReferences(fonts_[i].entries);
         if (fonts_[i].composite) {
-            const CompositeFont& f = fonts_[i].parts;
+            CompositeFont f = fonts_[i].parts;
+            f.cidEntries = withReferences(f.cidEntries);
+            f.descriptorEntries = withReferences(f.descriptorEntries);
             entries = "/Subtype /Type0 /BaseFont /" + f.baseFont;
             if (!f.cmap.empty()) {
                 const std::string system = " /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>";
@@ -410,7 +451,8 @@ std::string Writer::build() const {
                 const int cidFont = pdf.add("<< /Type /Font /Subtype /" + f.cidSubtype + " /BaseFont /" + f.baseFont +
                                             " /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> "
                                             "/FontDescriptor " + std::to_string(descriptor) + " 0 R" +
-                                            (f.cidSubtype == "CIDFontType2" ? " /CIDToGIDMap /Identity" : "") +
+                                            (f.cidSubtype == "CIDFontType2" && f.cidEntries.find("/CIDToGIDMap") == std::string::npos
+                                                 ? " /CIDToGIDMap /Identity" : "") +
                                             (f.cidEntries.empty() ? "" : " " + f.cidEntries) + " >>");
                 entries += " /DescendantFonts [" + std::to_string(cidFont) + " 0 R]";
             }

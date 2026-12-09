@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "font/builtin.h"
+#include "font/truetype.h"
 #include "pdf/cmap.h"
 #include "pdf/object.h"
 
@@ -15,8 +16,10 @@ namespace minipdf::pdf {
 
 class Document;
 
-// What the viewer needs from a PDF font dictionary to place and name its
-// characters. The glyph shapes come from the built-in font for now.
+// What the viewer needs from a PDF font dictionary to place, name and draw
+// its characters. Where the file embeds a TrueType program, that is read,
+// says which of its glyphs each code stands for, and gives their outlines
+// to draw; the glyphs of every other font come from the built-in font.
 //
 // A simple font has one-byte codes and keeps what it knows in tables of 256.
 // A composite (Type0) font has a CMap, which cuts a string into codes of one
@@ -33,12 +36,23 @@ struct Font {
     bool toUnicode = false;    // the file says what text its codes stand for
     bool composite = false;    // a Type0 font: a CMap reads its codes
     bool vertical = false;     // its text runs down the page (the CMap's /WMode 1)
-    font::Style style;         // how the built-in font should draw it
+    font::Style style;         // how the built-in font should draw it, when it does
     // What is wrong with the font where that changes what a page shows: a
     // /ToUnicode map that is missing where only it can name the characters,
     // or one that is damaged; a damaged CMap or array of widths. Each is
     // worded to follow "font /F1 (Name) ".
     std::vector<std::string> problems;
+    // The same for what a page does not show: a font drawn from its program
+    // looks right without a /ToUnicode map, but its text cannot be read.
+    std::vector<std::string> remarks;
+
+    // The font program the file embeds, when it is a TrueType one that
+    // could be read. `programTrouble` says what is wrong with it: why it
+    // could not be read at all, or what is missing from one that was.
+    std::shared_ptr<const font::TrueType> program;
+    std::vector<std::string> programTrouble;
+    // How the codes were matched to the program's glyphs, for display.
+    std::string glyphSource;
 
     // A simple font, by code.
     float width[256] = {};     // advance, thousandths of an em
@@ -50,6 +64,9 @@ struct Font {
     // the /ToUnicode map when the font has one, else the character above.
     // It may be several characters (a ligature) or none (not known).
     std::string text[256];
+    // The glyph of the program that each code draws; 0, the glyph a font
+    // has for what it lacks, where the program has none for the code.
+    uint16_t glyph[256] = {};
 
     // A composite font.
     struct Character {
@@ -70,6 +87,10 @@ struct Font {
     std::unordered_map<uint32_t, Vertical> cidVertical; // /W2, by CID
     // From the /ToUnicode map, by code and code length (ToUnicode::key).
     std::unordered_map<uint64_t, Character> character;
+    // /CIDToGIDMap: the glyph of the program for each CID. Empty when the
+    // CID is the glyph number, as /Identity and most files have it.
+    std::vector<uint16_t> cidToGlyph;
+    bool cidIsGlyph = true;
 
     // One character code of a string.
     struct Code {
@@ -90,6 +111,15 @@ struct Font {
     // the code; with 0 a code of any length with that number will do.
     char32_t shapeOf(uint32_t code, int bytes = 0) const;
     const std::string& textOf(uint32_t code, int bytes = 0) const;
+    // The glyph of the embedded program, by CID (for a simple font, by
+    // code); 0 when there is no program or it has no glyph for it.
+    int glyphOf(uint32_t cid) const;
+    // True when the font's text is drawn from its embedded program: there
+    // is one that was read, and it is known which of its glyphs the codes
+    // stand for. (A simple font whose program has no code map or names that
+    // lead to any glyph is left to the built-in font, which at least shows
+    // the right characters.)
+    bool drawnFromProgram() const;
 
     std::string describe() const;
 };

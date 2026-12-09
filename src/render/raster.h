@@ -10,11 +10,19 @@ namespace minipdf {
 
 // Turns polygons into anti-aliased pixel coverage.
 //
-// Each pixel row is sampled on several sub-scanlines. On each one the edge
-// crossings are sorted and walked with a running winding number, and the
-// covered stretches are added to the row with exact horizontal coverage.
-// Because the winding number is real, shapes that overlap (as the pieces of a
-// stroked line do) fill exactly as their union.
+// Each pixel row is cut into thin bands: at every eighth of its height, and
+// wherever an edge of the shape starts or ends, so that inside a band every
+// edge is one straight line from its top to its bottom. On the middle line
+// of each band the edge crossings are sorted and walked with a running
+// winding number, and the covered stretches are added to the row with exact
+// horizontal coverage, weighted by the height of the band. What lies between
+// two straight edges in a band is exactly as large as its middle line is long
+// times the band's height, so the coverage of a row is exact both ways: a
+// level edge counts for the part of the pixel it really cuts off, whatever
+// that is. (Only where two edges cross inside a band is the area a little
+// out, and a band is at most an eighth of a pixel high.) Because the winding
+// number is real, shapes that overlap (as the pieces of a stroked line do)
+// fill exactly as their union.
 class Rasterizer {
 public:
     void clear();
@@ -50,7 +58,7 @@ private:
     };
 
     void addEdge(double xa, double ya, double xb, double yb);
-    void addSpan(double xa, double xb, int& lo, int& hi);
+    void addSpan(double xa, double xb, float weight, int& lo, int& hi);
 
     std::vector<Edge> edges_;
     double startX_ = 0, startY_ = 0, curX_ = 0, curY_ = 0;
@@ -65,6 +73,7 @@ private:
     size_t next_ = 0;
     std::vector<size_t> active_;
     std::vector<Crossing> crossings_;
+    std::vector<double> cuts_;   // where the bands of the current row end
     std::vector<float> area_, delta_;
     std::vector<uint8_t> coverage_;
 };

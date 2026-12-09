@@ -25,6 +25,11 @@ const char* const kScriptHelp =
     "  text               print the text of the current page\n"
     "  glyphs             print every glyph of the current page: where it starts,\n"
     "                     how far it advances, its size, font, code and text\n"
+    "  font NAME          print what was read from the program a font of the page\n"
+    "                     embeds: its tables, its code maps and the glyph of each\n"
+    "                     code. NAME is the font's name in `dump`, such as F1\n"
+    "  outlines NAME [N]  print the outlines of that program's glyphs in the units of\n"
+    "                     the font: all of them, or only glyph number N\n"
     "  timing             print how long the file took to open and the current\n"
     "                     page takes to read and draw\n"
     "  wait MS            keep the window up for MS milliseconds\n"
@@ -200,6 +205,22 @@ bool runScript(Session& session, const std::string& script, std::ostream& out, s
         } else if (name == "glyphs") {
             if (pageFailed()) return false;
             printPageGlyphs(viewer, viewer.currentPage(), out);
+        } else if (name == "font") {
+            if (args != 1) return wrongArguments("font NAME");
+            if (pageFailed()) return false;
+            std::string why;
+            if (!printFontProgram(viewer, viewer.currentPage(), words[1], out, &why)) return fail(why);
+        } else if (name == "outlines") {
+            int glyph = -1;
+            if (args < 1 || args > 2 || (args == 2 && (!parseInt(words[2], glyph) || glyph < 0))) {
+                return wrongArguments("outlines NAME [GLYPH]");
+            }
+            if (pageFailed()) return false;
+            std::string why;
+            if (!printOutlines(viewer, viewer.currentPage(), words[1], glyph, out, &why)) {
+                out.flush();
+                return fail(why);
+            }
         } else if (name == "timing") {
             if (pageFailed()) return false;
             printTiming(viewer, viewer.currentPage(), out);

@@ -36,11 +36,11 @@ at once and turns pages faster than a key repeats.
 | --- | --- |
 | `src/base` | file mapping, Flate decompression, points and matrices, UTF-8 |
 | `src/pdf` | lexer, parser, objects, document, repair, filters, encodings, CMaps and ToUnicode maps, fonts, content interpreter, text extraction |
-| `src/font` | the built-in font, the glyph list (glyph name to character) and the metrics of the 14 standard fonts; the `*_data.inc` files are made by `scripts/make_font_tables.py` |
-| `src/render` | rasterizer, pixmap (and PNG/PPM output), glyph cache, page renderer |
+| `src/font` | the built-in font, the glyph list (glyph name to character) and the metrics of the 14 standard fonts; the reader of TrueType font programs (`truetype`) and the outlines it gives (`outline`); the `*_data.inc` files are made by `scripts/make_font_tables.py` |
+| `src/render` | rasterizer, pixmap (and PNG/PPM output), outlines made into polygons (`flatten`), lines made into shapes (`stroke`), glyph cache, page renderer |
 | `src/view` | viewer state, page fitting, caches |
 | `src/app` | `main`, the SDL window, the script mode and its reports |
-| `tools` | test tools: the PDF writer (`pdfwriter`), its Flate compressor (`deflate`), the other filters in the writing direction (`encoders`) and `mkpdf`, which writes sample files. Nothing here runs Ghostscript |
+| `tools` | test tools: the PDF writer (`pdfwriter`), its Flate compressor (`deflate`), the other filters in the writing direction (`encoders`), a TrueType font writer (`ttfwriter`) with the font the samples embed (`samplefont`), and `mkpdf`, which writes sample files. Nothing here runs Ghostscript |
 | `scripts` | `make_font_tables.py`, which makes the font tables from Ghostscript |
 | `tests` | the test program and its small harness (`check.h`); the scripts that make test data from other programs and compare minipdf with Ghostscript |
 
@@ -155,20 +155,32 @@ script stops there with the reason on standard error and exit status 1. Turning 
 `screenshot` do not fail, because the window has something true to show.
 
 **Rasterizer** (`render/raster`). One scanline rasterizer serves glyphs now and all shapes later.
-Each pixel row is sampled on 8 sub-scanlines; on each, edge crossings are sorted and walked with
-a real winding number, and the covered stretches are added with exact horizontal coverage. This
-gives both PDF fill rules and makes overlapping shapes fill as their union, which the stroked
-font and, later, stroked paths rely on. An exact-area rasterizer would be a little sharper on
-near-horizontal edges; it can replace this one behind the same interface.
+Each pixel row is cut into thin bands, at every eighth of its height and wherever an edge of the
+shape starts or ends, so that inside a band every edge is one straight line from top to bottom.
+On the middle line of each band the edge crossings are sorted and walked with a real winding
+number, and the covered stretches are added with exact horizontal coverage, weighted by the
+band's height. Between two straight edges the middle line times the height is the area, so a
+pixel's coverage is exact down the row as well as along it: a level edge, such as the top of a
+bar half a pixel thick, counts for exactly the part of the pixel it cuts off, wherever it lies.
+The winding number gives both PDF fill rules and makes overlapping shapes fill as their union,
+which the stroked font, the overlapping contours of a font program's glyphs and, later, stroked
+paths rely on. Two things are still approximate: where two edges cross inside a band (the
+pieces of a stroked line do) the area is out by part of a band at most an eighth of a pixel
+high, and a row with more than 64 edge ends in it, detail far below a pixel, is cut into the
+eighths alone. The bands at edge ends cost time, since each is a walk over the row's edges: the
+first drawing of a page's glyphs takes about a third longer than with the eighths alone (the
+page of `mkpdf truetype` 22 ms for 17, the dense page of `mkpdf text` 62 ms for 44, at the
+window's size); pages drawn from the glyph cache take what they did.
 
 **Built-in font** (`font/builtin`). There is no font library and there are no font files, so the
 viewer carries its own font. Each glyph is a few centre lines (lines, elliptical arcs, cubic
 curves) written as a short string, drawn with a round pen. One set of shapes therefore gives
 regular, bold (a thicker pen), slanted (a shear) and fixed-pitch text at any size and angle. Each
 glyph is fitted to the advance width the PDF font gives it, so text takes exactly the room the
-file intends even though the shapes are not the real font's. When font programs are read
-(TrueType, CFF, Type 1), their outlines will go through the same rasterizer and glyph cache, and
-the built-in font will remain the stand-in for fonts that are not embedded.
+file intends even though the shapes are not the real font's. It is the stand-in for every font
+the file does not embed, and for the embedded ones that are not read (CFF and Type 1). The
+glyphs of an embedded TrueType program are drawn from the program (see Drawing from a program
+below), through the same rasterizer and glyph cache.
 
 It has 510 characters: everything the Latin encodings of PDF can name (WinAnsi, MacRoman,
 Standard), the accented letters of central and eastern Europe, and the Greek letters and the
@@ -181,8 +193,11 @@ not draw) and shows as boxes. `mkpdf glyphs` writes a chart of the whole font.
 outline of the glyphs with the stroke colour and line width. For a shape that is a pen dragged
 along a line, the outline needs no stroker: it is what the shape drawn with a pen half a line
 width thicker covers and the shape drawn with a pen as much thinner does not, so two cached
-glyphs and a subtraction give it, exactly, at any size. (A font program's outlines will need the
-stroker that paths need.) A line wider than the type is tall is drawn at that width, so that a
+glyphs and a subtraction give it, exactly, at any size. A font program's glyph has no pen: its
+outline is drawn as a line (`render/stroke`), half inside the shape and half outside, with the
+corners drawn out to a point up to the usual limit of ten line widths; the content
+interpreter does not read `j`, `M`, `J` or `d` yet, so the outline is always joined that way
+and never dashed. A line wider than the type is tall is drawn at that width, so that a
 file cannot ask for a glyph bitmap of any size. Modes 4 to 7 add the glyphs to a shape that
 takes effect at `ET` and lasts until `Q`: later runs carry the number of their shape, and the
 renderer makes each shape's mask (a byte a pixel, within its parent's mask) when the first run
@@ -192,7 +207,8 @@ inside a text object is not allowed in PDF; minipdf then simply paints, where Gh
 nothing.
 
 **Glyph cache** (`render/glyphcache`). A rasterized glyph is kept under a key of character, style,
-advance, the exact 2x2 matrix and the quarter-pixel position. Text uses few sizes and angles, so
+advance, the exact 2x2 matrix and the quarter-pixel position; for a glyph of a font program,
+the program's number and the glyph's number take the place of the first three. Text uses few sizes and angles, so
 pages are mostly drawn by copying cached glyphs: a page of text takes about 1-2 ms once the cache
 is warm. Glyphs larger than 256 px are drawn directly, clipped to the page.
 
@@ -237,7 +253,8 @@ strings are cut into codes and which CID each code is. With `/Identity-H`, which
 all of them use, a code is two bytes and is the CID. The CID font
 below the Type0 font has the widths: `/DW` for every CID, and `/W` for the ones that differ, as
 `first [w w ...]` or `first last w`. Nothing in these dictionaries says what character a CID is;
-that is in the font program, which is not read yet, and in the `/ToUnicode` map, which is. So
+that is in the `/ToUnicode` map and, sometimes, in the font program, which is not asked for it
+yet (a TrueType program in a composite font need not have a code map at all). So
 the map is the whole of what the viewer knows about the text: it gives the text to extract and,
 through the first character of that text, the shape the built-in font draws (a code that
 stands for "fi" or "fl" is drawn as the ligature). A simple font keeps its 256 codes in
@@ -296,6 +313,128 @@ are tables that are not part of minipdf: text in a font that names one is left o
 says so. A CMap in the file that builds on one of them is read for what it adds, with a
 warning. A CMap that cannot be read at all (no code ranges left) takes its font's text with
 it; the rest of the page is shown, with a warning.
+
+**TrueType programs** (`font/truetype`, `font/outline`, `pdf/font`). A file that embeds a
+TrueType font carries the font file as a stream: `/FontFile2` in the font descriptor, or
+`/FontFile3` of the kind OpenType, which may have TrueType outlines in it. When a font is
+loaded, the stream is unpacked through `Document::streamData` and handed to `TrueType::read`,
+which keeps the bytes and finds the tables: the list of tables, `head` (the units to the em,
+and which of its two forms `loca` has), `maxp` (how many glyphs), `hhea` and `hmtx` (the
+advances), `cmap` (from character codes to glyphs) and `post` (the glyphs' names). Nothing of a
+glyph is read until `TrueType::glyph` asks for it. Then its points are read from `glyf`, at the
+place `loca` gives, and made into an `Outline`: closed contours of straight pieces and quadratic
+curves, in the units of the font, which is what drawing takes. A font does not change after
+it is read, so several threads may read glyphs from it. `font` and `outlines` in script mode
+print what was read. What the reader decides where the format leaves room:
+
+- *Points off the outline.* A point is on the outline or is the control point of a curve. Two
+  control points in a row have a point on the outline half way between them, which the font
+  leaves out. A contour whose first point is a control point starts at its first point on the
+  outline; one with no point on the outline starts half way between its last point and its
+  first. A contour of one point has no shape (fonts keep such points to fit parts by) and adds
+  nothing to the outline.
+- *Glyphs made of parts.* A glyph may be other glyphs, each scaled or sheared by up to four
+  numbers and then moved: by an offset, or so that one of its points comes to lie on a point of
+  the glyph so far. A flag says whether the offset is scaled along with the part, as fonts
+  from Apple's tools have it, or not, as Microsoft's; when it is, the offset is multiplied by
+  the lengths of the rows of the part's matrix and rounded to whole units, which is FreeType's
+  reading (the comparison with FreeType is what showed the rounding). (Ghostscript's
+  own reader leaves the offset alone whatever the flag says, and does not read parts fitted
+  by points at all.) Parts may be made of parts 16 deep, and one glyph may have 4096 parts and
+  131,072 points in all, which is beyond what the format's own 16-bit counts allow a sound
+  font; a font whose glyphs name each other in a circle runs into the first of these.
+- *Instructions.* The small programs that fit a glyph to the pixel grid are passed over. The
+  outlines are the designed ones.
+- *Code maps.* Formats 0, 4, 6 and 12 are read, which are what fonts for Latin text and
+  Unicode fonts have. The others (2, 8, 10, 13, 14) are listed by `font` as not read.
+- *Glyph names.* `post` in its formats 1 and 2 names the glyphs, mostly by their place in the
+  list of the 258 glyphs of the first Macintosh fonts. That list is one of the tables
+  `scripts/make_font_tables.py` takes from Ghostscript, in Ghostscript's spelling, so a name
+  that is not found is looked for by the character it stands for: `mu` finds `mu1`, and
+  `Delta` finds `increment`.
+- *Collections.* Of a file with several fonts in it, the first is read.
+
+*Damaged programs* follow the rules for damaged files. The reader never throws and never reads
+past the bytes it has. A program is refused as a whole only when it is not a font, or lacks a
+table without which no glyph can be found (`glyf`, `loca`, `head`); the PDF font then says so
+(`embedded program cannot be read (it has no loca table, ...)`) and is drawn like a font that
+is not embedded. A table that is cut short, a missing `maxp`, a `loca` with fewer places than
+the font has glyphs: the program is read as far as it goes and says what is wrong (`read in
+part`). A glyph whose data cannot be read (it stops early, its flags run on, a part is
+missing) is refused by itself with the reason, and the glyphs around it read. Since glyphs are
+read when asked for, that is found then and not when the font is loaded: `outlines` says it,
+`dump` cannot. As with RunLength data, overwritten bytes can still be glyph data, and then give
+a wrong shape without complaint; the checksums of the tables are not checked.
+
+*Which glyph a code draws* (`matchGlyphs` in `pdf/font`). PDF has two rules for a simple font.
+One that is not symbolic and names an encoding goes by glyph names: the name's character in the
+program's Unicode code map, else the name's Mac OS Roman code in its Macintosh code map, else
+the name itself among the glyph names. Any other font goes by the code alone, in the program's
+symbol code map (where the codes are as they are or moved up to U+F000, U+F100 or U+F200) or
+else its Macintosh one. Many files flag their fonts wrongly or embed programs with other code
+maps than the rule expects, so where the rule finds nothing, what else there is is tried: the
+glyph names for a font flagged symbolic that has an encoding, the code in a symbol map for a
+font that names an encoding but whose program has no other map, and the code as a character
+where a Unicode map is all the program has. `font` says which was used. In a composite font
+the CID is the glyph number, unless `/CIDToGIDMap` is a stream of two bytes for each CID. The
+result is `Font::glyphOf`, which the content interpreter asks for every glyph it places.
+
+The program is unpacked when the font is first loaded, once for each font of a document, and
+its bytes are kept as long as the font is. That costs a page the time to unpack its fonts the
+first time it is read, and a document the memory of the fonts of the pages visited; the memory
+budget planned for the caches will have to count them.
+
+**Drawing from a program** (`pdf/content`, `render/flatten`, `render/glyphcache`,
+`render/renderer`). A glyph in the display list carries the number of the glyph of its font's
+program that draws it, which the content interpreter takes from `Font::glyphOf`. The renderer
+names that glyph in the cache key together with the program's number (`TrueType::id`, which no
+two programs read by the process share, so that a key stays good after its font is gone and
+never means a glyph of another font). On a miss the cache reads the outline, maps it to pixels
+by the run's matrix divided by the font's units to the em, and adds each contour to the
+rasterizer as a polygon, to be filled by the non-zero rule: contours that run the other way
+are holes, and contours that overlap, as the bars of the sample font and the parts of many
+real glyphs do, fill once. What is decided here:
+
+- *Curves.* A quadratic curve is cut into pieces of equal parameter, as many as keep the
+  pieces within a twentieth of a pixel of the curve: n pieces are nowhere further from it than
+  |start - 2 control + end| / 4n². Small type therefore costs a few pieces a curve and large
+  type stays round. The pieces lie inside a rounding, so a round dot five pixels across
+  encloses 2.5% less than its outline, and larger shapes lose less.
+- *Anti-aliasing* is the rasterizer's: the share of each pixel that the shape covers, exact
+  along the row and down it, so that a bar under a pixel thick has the weight its outline
+  gives it wherever the glyph falls on the pixels (`test_glyphdraw` measures it down to 5.6
+  pixels to the em: no pixel more than 0.06 from its true share, all glyphs together within
+  0.5%, which is the straight pieces of the curves).
+- *Place.* A glyph's origin is rounded to a quarter of a pixel each way, as for the built-in
+  font, so the same letter has at most 16 pictures at one size, and in one line of text
+  four. That keeps the spacing of a line even to an eighth of a pixel, but in small type it
+  shows: a stem three quarters of a pixel wide is one dark column of pixels in two of the
+  four places and two grey ones in the other two, so the same letter looks sharper here and
+  softer there along a line. Whole pixels would give each letter one picture and make the
+  gaps between letters uneven instead (the pitch of 6 point type at 100 dots per inch is 3.75
+  pixels: three gaps of 4 and one of 3), as Ghostscript's picture of that page has them;
+  fitting the stems to the pixels is the cure, and is planned.
+- *No fitting to the pixel grid.* The outlines are drawn where they are, with grey edges;
+  the instructions a font carries for moving them onto pixels are not run. It keeps a page
+  the same at every zoom, but small type is softer than fitted type. (Ghostscript does fit its text, which is why its picture of a line
+  of text and minipdf's differ by up to a pixel per glyph.)
+- *Size.* The file's own width for a glyph moves the text on; the glyph is drawn at the size
+  the outline has, and not fitted to that width as the built-in font's shapes are. The advance
+  in the program is not looked at.
+- *Glyphs of any size.* A program may put points anywhere, so a glyph can be far larger than
+  its type: one wider or taller than 1024 pixels is not kept but drawn where it goes, clipped
+  to the page picture, as glyphs of type above 256 pixels are. A glyph is never left out
+  because of where its origin is.
+- *What the program cannot give.* A code the program has no glyph for draws its glyph 0,
+  which a font keeps for that, like any other. A glyph whose data cannot be read is drawn by the built-in font from the character
+  the code stands for, and `dump` counts those under `not drawn`; the content interpreter
+  tries each glyph of a page once to know. A simple font whose program has no code map and no
+  names that lead from its codes to any glyph is left to the built-in font as a whole, which
+  at least shows the right letters. A composite font is drawn from its program by CID whether
+  or not it has a `/ToUnicode` map; without one only its text is missing, which `dump` says
+  and the window does not.
+- A font dictionary written straight into a page's resources, not as an object of its own, is
+  loaded again for every page, and its program is then another program to the glyph cache.
 
 **Text extraction** (`pdf/text`). The text comes out in drawing order, with a line break where
 the baseline moves and a space where there is a gap wider than a fifth of the type size.
@@ -367,8 +506,9 @@ open.
   prove little, since a misreading of the format shared by an encoder and its decoder goes round
   unnoticed; the data from elsewhere is what settles that the decoders are right. It is in
   `tests/filter_vectors.h` (`tests/make_filter_vectors.py` makes the file again): ASCII85 from
-  Python; LZW and RunLength as two small PDF files written by ImageMagick, which are also the
-  only PDF files in the tests that the project's writer did not make; and from the filters of
+  Python; LZW and RunLength as two small PDF files written by ImageMagick, which, with the
+  one Ghostscript writes for the TrueType comparison, are the only PDF files in the tests that
+  the project's writer did not make; and from the filters of
   Ghostscript's PostScript interpreter every filter, LZW with `/EarlyChange` 0 and 1 through all
   code widths and a table that fills, and every predictor (TIFF and each PNG row filter) for
   samples of 1, 2, 4, 8 and 16 bits in one, three and four colours.
@@ -376,6 +516,48 @@ open.
   packed each way and compares the text it finds with the text it finds in the plain file, so
   the writer's encoders are checked by a reader that is not minipdf. Like zlib, Ghostscript is
   used by the tests only.
+- `test_truetype` reads fonts made two ways. Some are put together in the test from bytes
+  written out by hand (a glyph, a glyph made of parts, a code map in each format, a `post`
+  table), so that the reader is checked against the format itself; the rest come from
+  `tools/ttfwriter`, among them the sample font in four layouts. It checks every way a glyph
+  or a font can be damaged for the reason given, cuts a font at every length and changes its
+  bytes at random 6000 times, and does the same to a PDF with fonts embedded. The rules for
+  matching codes to glyphs are each tried on a font laid out for it.
+- There are no font files on this machine, so every font the reader has seen was written by
+  `ttfwriter`, and a misreading of the format shared by the two would go unnoticed. Ghostscript
+  settles that, as it does for the filters. It has two TrueType readers, its own and FreeType,
+  and `tests/truetype_with_ghostscript.py` has both read the sample font file and print every
+  glyph's outline (`charpath`, `pathforall`), which is compared point by point with what
+  `minipdf -e outlines` prints for the same font embedded in a PDF: all 101 glyphs against
+  FreeType, and 97 against Ghostscript's own reader, which stops short of the other four
+  (parts fitted by points, and offsets scaled with their part). Through FreeType, Ghostscript
+  scales the glyphs of a font by a factor up to one percent off, so that comparison takes one
+  common factor out first. The script then has Ghostscript write a PDF that uses the font: the
+  program in that file has Ghostscript's tables around the glyph data and Ghostscript's choice
+  of codes, and minipdf must find the right outline for each of its 122 characters.
+- `test_glyphdraw` checks the drawing from a program against what the outlines enclose,
+  worked out apart from the renderer. A font of squares gives pictures whose pixels can be
+  counted by hand: where a glyph is on the page, its size, the greys of edges that fall inside
+  a pixel, a hole, two contours that overlap, the line of outlined text with its pointed
+  corners, text as a clip, glyphs kept and glyphs too large to keep. For the sample font, with
+  its curves, rings and parts, each pixel's share of every glyph is found by trying many points
+  in the pixel against the winding of the outline, at five sizes from 40 pixels to the em down
+  to 5.6 (4 point type at 100 dots per inch), and the rasterizer must agree to 0.08 of a pixel
+  everywhere and to 0.4% over the whole font, 0.6% at the two smallest sizes. `test_render`
+  has bars a third and a twentieth of a pixel thick at 23 heights in a row of pixels, which
+  must have the same ink at each.
+- `tests/truetype_drawing_with_ghostscript.py` compares pictures with Ghostscript's. Its
+  text is fitted to the pixel grid, so for the comparison glyph by glyph it is made to fill
+  each glyph's outline as a shape (`charpath fill`, with the fill counted by pixel middles):
+  94 glyphs at 100 points then have the middle of their ink within 0.12 pixels of minipdf's,
+  their ink within 1.0%, and the two pictures within 3.3% of the ink of each other, the rest
+  being Ghostscript's coarser greys. The 16 lines of the sample page are compared as text in
+  both at 300 dots per inch, within the wider limits that the fitting needs. The page of
+  `mkpdf sizes`, 72 points down to 4, is compared line by line for where the ink starts and
+  ends (within a pixel), how high its middle is and how much there is (within 1.3%): within
+  a line Ghostscript sets small glyphs on whole pixels, so the pictures cannot be laid over
+  each other. `compare_with_ghostscript.py` also finds all 1254 glyphs of that page where
+  Ghostscript's text output has them.
 - `cmake -S . -B build/asan -G Ninja -DMINIPDF_SANITIZE=ON` builds everything with
   AddressSanitizer and UndefinedBehaviorSanitizer; the tests should pass there too.
 - The window is tried under `xvfb-run` with the script mode, and with real key presses from
@@ -385,8 +567,9 @@ open.
 
 - **Shapes and images**: new operators in the interpreter, new item kinds in the display list,
   filled through the existing rasterizer. A stroker turns paths into polygons.
-- **Font programs**: a font gives outlines for its glyphs; `GlyphCache` already separates "which
-  glyph, at what matrix" from "how its outline is made".
+- **Font programs**: TrueType programs are drawn from. CFF and Type 1 programs will give the
+  same `Outline`, with cubic curves added to it and to `flatten`, and a number like
+  `TrueType::id` for the cache key; nothing else in the renderer changes.
 - **Search and selection**: glyph positions and characters are already in the display list.
 - **Zoom and scrolling**: the viewer computes one fitted scale today; a free scale and an offset
   replace it without touching the renderer.

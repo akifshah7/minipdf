@@ -25,39 +25,23 @@ class GlyphPainter {
 public:
     GlyphPainter(GlyphCache& cache, int width, int height) : cache_(cache), width_(width), height_(height) {}
 
-    // The glyph with its origin at `origin`. The coverage stays good until
+    // The glyph with its origin at `origin`; `program` is the font program
+    // of a key that names a glyph of one. The coverage stays good until
     // the next call with the same `slot` (0 or 1). Empty when the glyph
     // cannot touch the pixmap or has no shape.
-    Coverage glyph(GlyphKey key, Point origin, int slot = 0) {
+    Coverage glyph(GlyphKey key, Point origin, const font::TrueType* program = nullptr, int slot = 0) {
         const double emPx = std::max(std::hypot(key.a, key.b), std::hypot(key.c, key.d));
         if (!std::isfinite(emPx) || emPx <= 0 || !std::isfinite(origin.x) || !std::isfinite(origin.y)) return {};
-        // Skip glyphs that cannot touch the pixmap. Two ems covers any glyph.
-        const double reach = 2 * emPx + 2 + std::fabs(key.grow);
-        if (origin.x < -reach || origin.y < -reach || origin.x > width_ + reach || origin.y > height_ + reach) return {};
-
-        if (emPx > kMaxCachedEmPx) {
-            // Drawn for this place only, and only the part on the pixmap.
-            direct_.clear();
-            direct_.setBand(0, height_);
-            GlyphCache::addOutline(direct_, key, origin.x, origin.y);
-            if (direct_.empty()) return {};
-            int x0, y0, x1, y1;
-            direct_.bounds(x0, y0, x1, y1);
-            x0 = std::max(x0, 0);
-            y0 = std::max(y0, 0);
-            x1 = std::min(x1, width_);
-            y1 = std::min(y1, height_);
-            if (x1 <= x0 || y1 <= y0) return {};
-            std::vector<uint8_t>& buffer = large_[slot];
-            buffer.assign(static_cast<size_t>(x1 - x0) * static_cast<size_t>(y1 - y0), 0);
-            direct_.begin(x0, y0, x1, y1);
-            int y, x, n;
-            const uint8_t* coverage;
-            while (direct_.nextRow(y, x, coverage, n)) {
-                std::copy(coverage, coverage + n, buffer.data() + static_cast<size_t>(y - y0) * (x1 - x0) + (x - x0));
-            }
-            return {x0, y0, x1 - x0, y1 - y0, buffer.data()};
+        // Far beyond any pixmap; and it keeps the position inside an int.
+        if (std::fabs(origin.x) > 1e7 || std::fabs(origin.y) > 1e7) return {};
+        if (key.program == 0) {
+            // Skip glyphs that cannot touch the pixmap. Two ems covers any
+            // glyph of the built-in font. (A program may put a glyph's
+            // points anywhere, so for those the glyph itself is looked at.)
+            const double reach = 2 * emPx + 2 + std::fabs(key.grow);
+            if (origin.x < -reach || origin.y < -reach || origin.x > width_ + reach || origin.y > height_ + reach) return {};
         }
+        if (emPx > kMaxCachedEmPx) return direct(key, origin, program, slot);
 
         // Round the origin to a quarter pixel; the fraction is part of the key.
         const int steps = GlyphCache::kSubPositions;
@@ -74,16 +58,18 @@ public:
         }
         key.subX = static_cast<uint8_t>(subX);
         key.subY = static_cast<uint8_t>(subY);
-        const GlyphBitmap& bitmap = cache_.get(key);
+        const GlyphBitmap& bitmap = cache_.get(key, program);
+        if (bitmap.tooLarge) return direct(key, origin, program, slot);
         if (bitmap.w == 0) return {};
         return {static_cast<int>(fx) + bitmap.left, static_cast<int>(fy) + bitmap.top, bitmap.w, bitmap.h,
                 bitmap.coverage.data()};
     }
 
-    // The outline of the glyph, `lineWidth` pixels wide: what the shape
-    // drawn with a pen half a line width thicker covers and the shape drawn
-    // with one as much thinner does not.
-    Coverage outline(GlyphKey key, Point origin, double lineWidth) {
+    // The outline of the glyph, `lineWidth` pixels wide. For the built-in
+    // font: what the shape drawn with a pen half a line width thicker
+    // covers and the shape drawn with one as much thinner does not. For a
+    // program's glyph: a line drawn along its outline.
+    Coverage outline(GlyphKey key, Point origin, double lineWidth, const font::TrueType* program = nullptr) {
         // In steps of an eighth of a pixel, so that the cache sees few widths.
         // A line wider than the type is tall fills the glyph in and its
         // surroundings whatever its width, so it is drawn no wider: a file
@@ -93,10 +79,10 @@ public:
         const double width = std::min(lineWidth, std::max(1.0, emPx));
         const float half = static_cast<float>(std::max(1.0, std::round(width * 4)) / 8);
         key.grow = half;
-        const Coverage outer = glyph(key, origin, 0);
-        if (outer.w == 0) return {};
+        const Coverage outer = glyph(key, origin, program, 0);
+        if (outer.w == 0 || key.program != 0) return outer;
         key.grow = -half;
-        const Coverage inner = glyph(key, origin, 1);
+        const Coverage inner = glyph(key, origin, nullptr, 1);
         outline_.assign(outer.data, outer.data + static_cast<size_t>(outer.w) * outer.h);
         for (int row = std::max(inner.y, outer.y); row < std::min(inner.y + inner.h, outer.y + outer.h); ++row) {
             for (int col = std::max(inner.x, outer.x); col < std::min(inner.x + inner.w, outer.x + outer.w); ++col) {
@@ -109,6 +95,30 @@ public:
     }
 
 private:
+    // The glyph drawn for this place only, and only the part on the pixmap.
+    Coverage direct(const GlyphKey& key, Point origin, const font::TrueType* program, int slot) {
+        direct_.clear();
+        direct_.setBand(0, height_);
+        GlyphCache::addOutline(direct_, key, program, origin.x, origin.y);
+        if (direct_.empty()) return {};
+        int x0, y0, x1, y1;
+        direct_.bounds(x0, y0, x1, y1);
+        x0 = std::max(x0, 0);
+        y0 = std::max(y0, 0);
+        x1 = std::min(x1, width_);
+        y1 = std::min(y1, height_);
+        if (x1 <= x0 || y1 <= y0) return {};
+        std::vector<uint8_t>& buffer = large_[slot];
+        buffer.assign(static_cast<size_t>(x1 - x0) * static_cast<size_t>(y1 - y0), 0);
+        direct_.begin(x0, y0, x1, y1);
+        int y, x, n;
+        const uint8_t* coverage;
+        while (direct_.nextRow(y, x, coverage, n)) {
+            std::copy(coverage, coverage + n, buffer.data() + static_cast<size_t>(y - y0) * (x1 - x0) + (x - x0));
+        }
+        return {x0, y0, x1 - x0, y1 - y0, buffer.data()};
+    }
+
     GlyphCache& cache_;
     int width_, height_;
     Rasterizer direct_;
@@ -143,6 +153,29 @@ GlyphKey keyFor(const pdf::TextRun& run, const Matrix& toDevice) {
     key.c = static_cast<float>(em.c);
     key.d = static_cast<float>(em.d);
     return key;
+}
+
+// Names the shape of one glyph of a run in a key made by keyFor: the glyph
+// of the font's program where it is drawn from that (`program` is then set),
+// else the character in the built-in font, or its box for a character that
+// has none. False for a glyph with nothing to draw.
+bool chooseShape(const pdf::TextRun& run, const pdf::Glyph& g, GlyphKey& key, const font::TrueType*& program) {
+    program = g.glyph >= 0 ? run.font->program.get() : nullptr;
+    if (program) {
+        key.program = program->id();
+        key.glyph = static_cast<uint32_t>(g.glyph);
+        key.unicode = 0;
+        key.advance = 0;
+        key.style = {};
+        return true;
+    }
+    if (g.unicode == ' ' || g.unicode == 0xA0) return false;
+    key.program = 0;
+    key.glyph = 0;
+    key.unicode = font::builtinHasGlyph(g.unicode) ? g.unicode : 0;
+    key.advance = g.width;
+    key.style = run.font->style;
+    return true;
 }
 
 // The clipping shapes of a display list as masks, each made when it is first
@@ -193,10 +226,9 @@ private:
             if (!run.font) continue;
             GlyphKey key = keyFor(run, toDevice_);
             for (const pdf::Glyph& g : run.glyphs) {
-                if (g.unicode == ' ' || g.unicode == 0xA0) continue;
-                key.unicode = font::builtinHasGlyph(g.unicode) ? g.unicode : 0;
-                key.advance = g.width;
-                const Coverage c = painter_.glyph(key, toDevice_.apply({g.x, g.y}));
+                const font::TrueType* program = nullptr;
+                if (!chooseShape(run, g, key, program)) continue;
+                const Coverage c = painter_.glyph(key, toDevice_.apply({g.x, g.y}), program);
                 for (int y = std::max(c.y, 0); y < std::min(c.y + c.h, h_); ++y) {
                     for (int x = std::max(c.x, 0); x < std::min(c.x + c.w, w_); ++x) {
                         uint8_t& value = mask[static_cast<size_t>(y) * w_ + x];
@@ -251,15 +283,14 @@ void drawDisplayList(const pdf::DisplayList& list, const Matrix& toDevice, Pixma
         GlyphKey key = keyFor(run, toDevice);
         const uint32_t fill = run.color.rgb(), stroke = run.stroke.rgb();
         for (const pdf::Glyph& g : run.glyphs) {
-            if (g.unicode == ' ' || g.unicode == 0xA0) continue;
-            key.unicode = font::builtinHasGlyph(g.unicode) ? g.unicode : 0;
-            key.advance = g.width;
+            const font::TrueType* program = nullptr;
+            if (!chooseShape(run, g, key, program)) continue;
             const Point origin = toDevice.apply({g.x, g.y});
-            if (run.fills()) paint(dst, painter.glyph(key, origin), fill, mask, scratch);
+            if (run.fills()) paint(dst, painter.glyph(key, origin, program), fill, mask, scratch);
             if (!run.outlines()) continue;
             // The box that stands for a missing shape is drawn whole.
-            if (key.unicode == 0) paint(dst, painter.glyph(key, origin), stroke, mask, scratch);
-            else paint(dst, painter.outline(key, origin, run.lineWidth * deviceScale), stroke, mask, scratch);
+            if (!program && key.unicode == 0) paint(dst, painter.glyph(key, origin), stroke, mask, scratch);
+            else paint(dst, painter.outline(key, origin, run.lineWidth * deviceScale, program), stroke, mask, scratch);
         }
     }
 }

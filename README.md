@@ -4,13 +4,15 @@ A PDF viewer with its own parser, fonts and drawing, built from scratch. The onl
 is SDL2, for the window.
 
 So far it opens PDF files, plain or compressed (Flate, LZW, ASCII85, ASCIIHex and RunLength
-streams, object streams, cross-reference streams), shows their text in a built-in font at the
+streams, object streams, cross-reference streams), shows their text at the
 positions the file gives, and turns pages. Text is complete for simple fonts: spacing, scaling,
 rise and kerning, the eight render modes, the 14 standard fonts with their real widths, the
 Latin encodings, `/Differences` and `/ToUnicode` maps. Composite fonts, which most files use
 now, are read with `/Identity-H`, `/Identity-V` or a CMap of the file's own: codes of one to
 four bytes, `/W` widths, the text from their `/ToUnicode` maps, and vertical writing.
-Shapes, images and the fonts inside files are next. `FEATURES.md` lists what works, what is
+Text in a TrueType font that the file embeds is drawn from the font's own outlines,
+anti-aliased; fonts that are not embedded, and embedded fonts of the other kinds, show in the
+built-in font. Shapes, images and the other kinds of font inside files are next. `FEATURES.md` lists what works, what is
 known to be wrong and what is planned; `CHANGELOG.md` has the history; `DESIGN.md` explains how
 it is built.
 
@@ -105,6 +107,61 @@ The widths of the 14 standard fonts, the encodings and the glyph names are table
 Ghostscript's fonts by `scripts/make_font_tables.py`. Ghostscript is used to make those tables and
 by the tests; the viewer itself does not use it.
 
+## Fonts in the file
+
+A TrueType font that a file embeds is read (its tables, the outline of each glyph, and which
+glyph each character code of the PDF font draws) and its text is drawn from those outlines:
+filled with anti-aliased edges at any size and angle, outlined, or used as a clip, as the
+render mode says. `mkpdf truetype` writes a page set in six embedded fonts, each laid out and
+matched to its glyphs another way (`dump` lists them as `/F2`, `/F4` and so on):
+
+    ./build/mkpdf truetype scratch/truetype.pdf
+    ./build/minipdf --no-window scratch/truetype.pdf -e "dump; font F2; outlines F2 30; save scratch/truetype.png 100"
+
+![The TrueType sample in minipdf](docs/text/truetype-sample.png)
+
+The six fonts are one design, a sample font of bars and rings whose small letters are its
+capitals at three quarters of their size, so every line should look like the first; the
+headings are in standard fonts, which the file does not embed, and show in the built-in font.
+The glyphs are drawn as their outlines are, without the fitting to the pixel grid that a
+font's instructions ask for.
+
+`mkpdf sizes` sets the same font at the sizes a document mixes, from a 72 point heading down
+to footnotes of 4 points, with raised footnote marks in the body text:
+
+    ./build/mkpdf sizes scratch/sizes.pdf
+    ./build/minipdf --no-window scratch/sizes.pdf -e "save scratch/sizes.png 100"
+
+![The page of sizes in minipdf at 100 dots per inch](docs/text/sizes-sample.png)
+
+At 100 dots per inch the headings are solid black with a pixel of grey at their edges. From
+about 14 points down a bar of a letter is under two pixels wide, so the text is more grey than
+black; it reads well down to 8 points, with effort at 7 and 6, and the 5 and 4 point lines are
+grey smudges in which only the larger capitals can be made out, as they are in Ghostscript's
+picture of the page. Text of these sizes needs more dots per inch, or the fitting that is not
+done.
+
+`font F2` prints the program's tables, code maps and problems and the glyph of every code.
+`outlines F2 30` prints glyph 30, the A, and `outlines F2` every glyph; each contour is a line
+of `M` (start), `L` (straight piece), `Q` (curve: control point, end) and `Z` (back to the
+start), in the units of the font:
+
+    glyph 30 "A": advance 600, 3 contours, 12 points, box 48 -12 552 711
+      M 48 16 L 271 711 L 357 683 L 134 -12 Z
+      M 329 711 L 552 16 L 466 -12 L 243 683 Z
+      M 158 293 L 443 293 L 443 203 L 158 203 Z
+
+There is no font file on the machine this was written on, so the fonts are made by the
+project's own writer (`tools/ttfwriter`; `mkpdf font scratch/sample.ttf` writes the sample font
+as a file), and Ghostscript, which has two TrueType readers in it, reads the same file to say
+whether minipdf reads it right (`tests/truetype_with_ghostscript.py`) and draws the same
+glyphs for comparison (`tests/truetype_drawing_with_ghostscript.py`). A program that is
+damaged is read as far as it goes; a glyph that cannot be read says why, and on the page the
+built-in font draws it:
+
+    ./build/mkpdf broken badfont scratch/badfont.pdf
+    ./build/minipdf --no-window scratch/badfont.pdf -e "outlines F2"
+
 ## Script mode
 
 A script runs commands against the same viewer and window that the keyboard drives, then exits:
@@ -114,7 +171,8 @@ A script runs commands against the same viewer and window that the keyboard driv
 
 `info` prints what was read from the file, `dump` what was read from the current page (fonts,
 every text run with its position, and what was not drawn), `text` the page's text, `glyphs`
-every glyph with its place, advance, font, code and text. `save` writes the page as PNG or PPM. `--no-window` needs no display. `./build/minipdf --help` lists all
+every glyph with its place, advance, font, code and text, `font` and `outlines` what was read
+from a font program the file embeds. `save` writes the page as PNG or PPM. `--no-window` needs no display. `./build/minipdf --help` lists all
 commands. Without a real screen, run the window under `xvfb-run -a`.
 
 ## Damaged files

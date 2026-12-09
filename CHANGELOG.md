@@ -6,8 +6,10 @@ wrong, and what is planned.
 ## Unreleased
 
 The first working state, as of 2026-12-09: the viewer opens PDF files, plain, compressed or
-damaged, shows their text in a built-in font, and turns pages. Nothing has been released, and
-the only PDF files from elsewhere it has been tried on are two small ones from ImageMagick.
+damaged, shows their text, and turns pages. Text in a TrueType font that the file embeds is
+drawn from that font's own outlines, anti-aliased; all other text is in a built-in font.
+Nothing has been released, and the only PDF files from elsewhere it has been tried on are two
+small ones from ImageMagick and one from Ghostscript.
 
 ### Added
 
@@ -47,6 +49,8 @@ the only PDF files from elsewhere it has been tried on are two small ones from I
   whether spaced with `Tc` or by moving each letter.
 - Script mode (`-e "..."`, `--script FILE`, `--no-window`): `open`, paging, `key`, `resize`,
   `save` (PNG or PPM), `screenshot`, `info`, `dump`, `text`, `glyphs`, `timing`.
+- `font NAME` prints what was read from the program a font of the page embeds, and `outlines
+  NAME [N]` the outlines of its glyphs.
 
 **Reading files**
 - A hand-written lexer and parser; objects loaded on demand from a memory-mapped file;
@@ -57,6 +61,25 @@ the only PDF files from elsewhere it has been tried on are two small ones from I
 - The other stream filters: LZW (with `/EarlyChange`), ASCII85, ASCIIHex and RunLength, by
   their full or short names, alone or several in a list, with PNG and TIFF predictors after
   Flate and LZW. The TIFF predictor now also reads samples of 1, 2 and 4 bits.
+
+**Fonts in the file**
+- Embedded TrueType font programs are read (`/FontFile2`, and `/FontFile3` of the kind OpenType
+  with TrueType outlines): the tables `head`, `maxp`, `loca`, `glyf`, `hhea`, `hmtx`, `cmap`
+  and `post`.
+- Text in an embedded TrueType font is drawn from the program's outlines, anti-aliased, at any
+  size and angle and in every render mode: filled by the winding of the contours, outlined
+  with a line along the outline, and as a clipping shape. Curves are cut into straight pieces
+  to within a twentieth of a pixel. The glyphs go through the glyph cache like the built-in
+  font's. A glyph the program cannot give is drawn by the built-in font and counted by
+  `dump`; a composite font with a program is drawn whether or not it has a `/ToUnicode` map.
+- Glyph outlines, read from the program when asked for: contours of straight pieces and
+  quadratic curves in the units of the font, from simple glyphs and from glyphs made of other
+  glyphs (moved, scaled, sheared, fitted point to point, parts of parts).
+- Which glyph of the program each code draws, by PDF's rules for simple fonts (glyph names
+  through a Unicode or Macintosh code map or the program's glyph names; the code itself
+  through a symbol or Macintosh code map) and for composite ones (the CID, or `/CIDToGIDMap`).
+- A damaged program is read as far as its tables go and says what is wrong; a glyph whose data
+  cannot be read is refused by itself, with the reason.
 
 **Damaged files**
 - The cross-reference data is rebuilt by reading through the file, inside object streams too,
@@ -86,6 +109,20 @@ the only PDF files from elsewhere it has been tried on are two small ones from I
   fonts.
 - `mkpdf cmaps` writes a page of those CMaps and of vertical writing, `broken badcode` the same
   page with stray bytes in its strings, and `broken badcmap` with a damaged CMap.
+- `tools/ttfwriter` writes TrueType fonts for tests from glyphs given point by point, in every
+  layout the reader has to know, and `tools/samplefont` is the font the samples embed.
+  `pdfwriter` embeds font programs. `mkpdf truetype` writes a page set in six embedded
+  TrueType fonts, `mkpdf font` the font itself as a file, and `broken badfont` the page with
+  damaged glyph data.
+- `tests/truetype_with_ghostscript.py` compares every outline of the sample font with what
+  Ghostscript's own TrueType reader and FreeType inside Ghostscript make of the same file, and
+  reads a PDF that Ghostscript writes with the font in it.
+- `mkpdf sizes` writes a page in one embedded font at mixed sizes: headings from 72 points
+  down, body text with raised footnote marks, and footnotes down to 4 points.
+- `tests/truetype_drawing_with_ghostscript.py` compares the drawing with Ghostscript's: every
+  glyph of the sample font filled as a shape, and the lines of the sample page and of the page
+  of sizes as text. `tests/test_glyphdraw.cpp` checks the drawing against what the outlines
+  enclose, from 40 pixels to the em down to 5.6.
 - `tests/word_spacing_with_ghostscript.py` checks against Ghostscript's drawing that word
   spacing leaves two-byte codes alone, and `tests/vertical_with_ghostscript.py` that a glyph
   written down the page hangs from the text position as its metrics say.
@@ -94,8 +131,9 @@ the only PDF files from elsewhere it has been tried on are two small ones from I
   agree to 0.01 pt) and checks the font tables in the source against Ghostscript's fonts. On
   the page with stray bytes in its strings the two pass over the same 30 places and agree on
   all 1413 glyphs of the page.
-- 163 unit tests and 101 end-to-end runs under `ctest`, among them 80,000 randomly damaged files
-  that must neither crash nor hang; a sanitizer build (`-DMINIPDF_SANITIZE=ON`). The tests
+- 196 unit tests and 114 end-to-end runs under `ctest`, among them 80,000 randomly damaged
+  files and 6,000 randomly damaged fonts that must neither crash nor hang; a sanitizer build
+  (`-DMINIPDF_SANITIZE=ON`). The tests
   compare the Flate code with zlib where zlib is installed. That is the only use of zlib, and
   nothing in `minipdf` or `mkpdf` links it.
 - The other filters and the predictors are checked against data that the project's writer did
@@ -107,6 +145,29 @@ the only PDF files from elsewhere it has been tried on are two small ones from I
 
 ### Changed
 
+- `dump` says of a font with an embedded TrueType program `embedded TrueType program read (101
+  glyphs)`, or what is wrong with it, where it said `embedded program not read yet`; it still
+  says that of CFF and Type 1 programs. A font descriptor that names a `/FontFile2` which is
+  not in the file is reported as such.
+- `dump` ends a font's line with `drawn from the program` where it draws the font's own
+  glyphs, and lists under `not drawn` the glyphs of such a font that cannot be read and are
+  shown in the built-in font.
+- A composite font with an embedded TrueType program and no usable `/ToUnicode` map is no
+  longer shown as boxes: its glyphs are drawn, the warning says that only the text cannot be
+  read, and the window no longer puts a note under the page for it.
+- A subset TrueType font without an encoding now shows the right letters (the second font
+  of `mkpdf truetype`): its glyphs come from the program, not from a guessed encoding.
+- The rasterizer's coverage is exact down a row of pixels as well as along it: a row is cut
+  where the edges of a shape start and end, not only into eighths, so a level edge counts
+  for the part of a pixel it really cuts off. A bar three tenths of a pixel thick has that
+  much ink wherever it lies; it had a quarter or three eighths. This changes pixels on every
+  page a little (on the page of `mkpdf sizes` a fifth of the inked ones, by less than a
+  tenth of full black), also in the built-in font, and the first drawing of a page's glyphs takes
+  about a third longer.
+- The code that draws a line with a round pen moved from the built-in font to
+  `src/render/stroke`, which also makes pointed corners.
+- `make_font_tables.py` also writes the list of the 258 standard Macintosh glyph names
+  (`src/font/macglyphs_data.inc`).
 - `make_font_tables.py` moved from `tools/` to `scripts/`, so that nothing in `tools/` runs
   Ghostscript.
 - `glyphs` gives the text position of each glyph, which for vertical writing is the point at
@@ -128,20 +189,22 @@ the only PDF files from elsewhere it has been tried on are two small ones from I
 ### Known problems
 
 - Hardly tried on PDF files from elsewhere: the machine it was built on has none but the two
-  from ImageMagick.
+  from ImageMagick and a page that Ghostscript writes with the sample font in it.
 - The metrics of the standard fonts are those of the URW fonts in Ghostscript, which are meant
   to equal Adobe's; they have not been compared with Adobe's own files.
-- All text is drawn in the built-in font's one sans-serif design. ZapfDingbats, the rarer
-  Symbol signs and characters outside the font's 510 are drawn as boxes; that includes every
-  script but Latin and Greek, which composite fonts are mostly used for. Their text is still
-  extracted.
+- All text but that in an embedded TrueType font is drawn in the built-in font's one
+  sans-serif design. There, ZapfDingbats, the rarer Symbol signs and characters outside the
+  font's 510 are drawn as boxes; that includes every script but Latin and Greek, which
+  composite fonts are mostly used for. Their text is still extracted.
 - The predefined CMaps of Chinese, Japanese and Korean encodings are not there: text in a
-  font that names one is left out. A composite font without a usable `/ToUnicode` map shows
-  boxes and gives no text, since font programs are not read.
+  font that names one is left out. A composite font without a usable `/ToUnicode` map gives
+  no text: with an embedded TrueType program its glyphs are drawn all the same, without one
+  it shows boxes.
 - A code that its CMap gives no CID shows nothing and takes no room, as in Ghostscript and
   MuPDF; the standard would have the font's "not defined" glyph there.
 - Vertical text is upright glyphs in a column: the forms a font keeps for vertical writing
-  need its program.
+  need the tables of its program for vertical writing, which are not read. Vertical text in
+  an embedded TrueType font has not been tried.
 - Ghostscript's text output, which the glyph comparison reads, is wrong in three places for
   composite fonts: it reports widths that are not there where a code stands for several UTF-16
   units, it gives CIDs above about 43,000 no width when the font is not embedded, and it adds
@@ -153,4 +216,22 @@ the only PDF files from elsewhere it has been tried on are two small ones from I
   these are refused with a message naming the cause.
 - A stream that leaves out its end marker is marked as damaged though all of it is shown, and
   overwritten RunLength data is not noticed by the filter itself.
-- Shapes, images, form XObjects, embedded fonts and text in Type 3 fonts are not drawn.
+- Shapes, images, form XObjects and text in Type 3 fonts are not drawn. Embedded CFF and
+  Type 1 fonts are not read, and their text shows in the built-in font.
+- Embedded TrueType fonts are drawn as their outlines are, not fitted to the pixel grid, so
+  small type is softer than in viewers that fit it: at 100 dots per inch the sample font reads
+  well down to 8 points, and 5 and 4 point footnotes are grey smudges. A glyph starts at the
+  nearest quarter of a pixel, so in small type the same letter looks sharper in one place
+  and softer in another along a line; the exact coverage above does not change that.
+  Setting small glyphs on whole pixels was tried and taken out again, since it trades the
+  uneven letters for uneven gaps at 6 points. Hinting, a fitting of the glyphs to the grid,
+  would make the letters alike and keep the gaps even, and is put off; `FEATURES.md` has it
+  under the planned work on fonts.
+  Outlined text in these fonts always has pointed corners and is never dashed (`j`, `M`,
+  `J` and `d` are not read).
+- The TrueType reader and the drawing have only seen fonts written by the project's own
+  writer, and those fonts as Ghostscript embeds them in a PDF: there is no other font file
+  on the machine. Ghostscript and FreeType agree with it on every outline of the sample
+  font.
+- Instructions in TrueType fonts are not run, code maps of formats 2, 8, 10, 13 and 14 are not
+  read, and a damaged glyph is reported when it is asked for, not when the font is loaded.
