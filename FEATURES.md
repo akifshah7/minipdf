@@ -118,6 +118,38 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   refused by itself, with the reason; a program that is no font at all leaves its PDF font
   drawn as one that is not embedded, and `dump` says why
 
+**Shapes**
+- [x] Paths of lines and curves, built with `m l c v y h re` through the matrix that `cm` has
+  set, and filled with `f` or `F` by the non-zero winding rule: a contour that runs the
+  other way round inside another is a hole, contours that overlap the same way fill once,
+  and a line that crosses itself fills what it winds around. A subpath left open is closed
+  by the fill
+- [x] Filled with `f*` by the even-odd rule: a contour inside another is a hole whichever way
+  round it runs, one inside that is filled again, and where a line that crosses itself goes
+  around twice (the middle of a five-pointed star) it is left open
+- [x] Curves cut into straight pieces to within a twentieth of a pixel, at any zoom, and edges
+  anti-aliased by the area covered, like glyphs: a bar a twentieth of a pixel wide has the
+  ink of its width wherever it falls
+- [x] Filled in the fill colour of the moment (`g rg k sc scn`), in paint order with the text:
+  a shape painted later covers text and shapes painted before
+- [x] Shapes and lines are clipped by text used as a clipping shape (render modes 4 to 7), as
+  text is
+- [x] Lines along paths: `S`, and `s`, which closes the path first, in the stroke colour (`G RG
+  K SC SCN`) and at the line width `w` sets, to the fraction of a pixel; a width of 0 is one
+  pixel wide at every zoom
+- [x] The pen of a line is round in the units `cm` has set, so a line drawn through a matrix
+  that stretches one way is wider across that way, as PDF has it
+- [x] The three kinds of corner that `j` sets: drawn out to a point up to ten line widths
+  long (down to 11.5 degrees) and cut off beyond, which is PDF's default (0, a miter join);
+  round, an arc of the line's width around the corner (1); and cut off straight across (2,
+  a bevel join). Under a matrix that stretches, a round corner is stretched like the pen.
+  `q` and `Q` keep and restore the kind, and the outline that `B` and `b` draw has it too
+- [x] Open ends cut off square, PDF's default. A closed path has a corner where it starts; a
+  line that crosses itself is painted once
+- [x] `B`, `b`, `B*` and `b*` fill the path, each by its rule, and draw the line over the fill
+- [x] A shape or line of any size, also one that reaches millions of points beyond the page
+  or is wider than it, covers the part of the page it should
+
 **Viewer**
 - [x] A window showing one page fitted to the window; the page is refitted when the window is
   resized
@@ -131,7 +163,11 @@ What works today (ticked), what is known to be wrong or missing in it, and every
 - [x] `open`, `page`, `next`, `prev`, `first`, `last`, `key`, `resize`, `wait`, `quit`
 - [x] `save` a page as PNG or PPM, as shown or at a given DPI; `screenshot` the window
 - [x] `info`, `dump`, `text`, `glyphs`, `timing`: print what was read from the file and the page;
-  `glyphs` lists every glyph with its place, advance, font, code and text
+  `dump` lists every text run and every shape (the box its path lies in, its colour, the
+  lines and curves of the path, whether it is filled by the even-odd rule, and for a line
+  how wide it is on the page and whether its corners are round or cut off),
+  `glyphs` every glyph with its place, advance, font,
+  code and text
 - [x] `font NAME`: what was read from the program a font of the page embeds (its tables, code
   maps and problems, and the glyph of each code); `outlines NAME [N]`: the outlines of its
   glyphs, or of glyph N, as lines of `M`, `L`, `Q` and `Z` in the units of the font
@@ -185,6 +221,26 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   against what the outlines enclose, worked out point by point, at five sizes from 40 pixels
   to the em down to 5.6
 
+- [x] `mkpdf shapes`: one page of filled paths: every path operator, holes and overlaps by the
+  winding number, colours and paint order with text, shapes through `cm` and clipped by
+  text, and bars, wedges and discs down to a twentieth of a point
+- [x] `mkpdf evenodd`: one small page of the two fill rules: a star and rings of two and
+  three circles, each filled once with `f` and once with `f*`
+- [x] `mkpdf lines`: one page of lines: widths from 0 to 8 points, open and closed paths,
+  corners from 60 degrees down to 8, outlines over fills, curves, colours, lines through
+  `cm`, and lines thinner than a pixel
+- [x] `mkpdf joins`: one small page of the three kinds of corner: open and closed paths, a
+  rectangle with `B`, wide and thin lines, a corner too sharp for a point, a curve and a
+  line through `cm`, each drawn with `0 j`, `1 j` and `2 j`
+- [x] `tests/shapes_with_ghostscript.py`: the shapes and lines of those four pages against
+  Ghostscript's pictures of them, at two sizes: where each is, how much ink it has, and its
+  pixels (all but the three shapes with text across them or clipped by text, and the lines
+  of width 0); `tests/test_shapes.cpp` and `tests/test_lines.cpp`: the paths as numbers, and
+  the drawing against areas worked out by hand, against the winding of the path, and
+  against the distance from the path that a pen of the line's width reaches, point by point;
+  and each kind of corner against what the sides of a triangle and a five-sided shape say
+  the line around them covers, through four matrices
+
 ## Limits of what works now
 
 - **Nearly untried on real files.** There are no PDF files on this machine, so everything has
@@ -236,7 +292,9 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   across two columns is soft every time. Fitting the glyphs to the grid is the cure, and
   is planned.
 - **Outlined text in a font program** is always drawn with pointed corners (to the usual limit
-  of ten line widths) and never dashed: the operators `j`, `M`, `J` and `d` are not read.
+  of ten line widths) and never dashed: `j` is followed for lines along paths only, and `M`,
+  `J` and `d` not at all. Outlined text in the built-in font has the round corners of its
+  pen whatever `j` says.
 - **A font dictionary written straight into a page's resources** is loaded again for each
   page, and the glyphs of its program are then rasterized again for each page too.
 - **What the TrueType reader leaves out.** Instructions for fitting glyphs to pixels are not
@@ -260,8 +318,8 @@ What works today (ticked), what is known to be wrong or missing in it, and every
 - **The widths are the URW fonts', not Adobe's.** The metrics of the 14 standard fonts come from
   the fonts Ghostscript uses in their place, which are meant to match Adobe's. Adobe's own
   metric files are not on this machine, so the two have not been compared.
-- Only text is clipped by text used as a clipping shape, since nothing else is drawn yet, and
-  a page keeps at most 64 such shapes.
+- A page keeps at most 64 shapes made of text to clip to; what is drawn after more than that
+  is not clipped.
 - **Letter spacing made by moving letters is a judgement.** `Tc` spacing is exact. Letters moved
   one by one are taken as letter-spaced when at least five gaps in a row are alike; a shorter
   word spaced that way still comes out as single letters, and a row of single letters set
@@ -297,7 +355,44 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   its program, but without a `/ToUnicode` map its text comes out as the wrong letters (the
   second font of `mkpdf truetype` has such a map, and reads right).
   MacExpert glyphs (small capitals, old-style figures) have no characters to extract as.
-- Shapes, images and form XObjects are not drawn; `dump` counts them. A page with nothing else on
+- **Lines have one kind of end, one limit for pointed corners, and no dashes.** Round and
+  square ends (`J`), another limit for pointed corners than ten line widths (`M`) and dashes
+  (`d`) are read and not followed: such a line is drawn with its ends cut off where the path
+  ends, its pointed corners cut off beyond ten widths, and solid, so a dotted rule comes out
+  as a solid one. `dump` counts those lines under `not drawn`. A path of one point, which
+  round ends would make a dot, shows nothing.
+- **A round corner between very short pieces** is the slice of a disc on the outside of the
+  bend, not the whole disc PDF's text describes. Where the pieces of a path are shorter
+  than half the line width, the two differ on the inside of the bend and behind an end
+  that is cut off. Ghostscript draws the slice as well.
+- **Clipping paths are ignored** (`W`, `W*`), so a shape or line meant to be clipped shows
+  whole. `dump` counts them.
+- **The extended graphics state is not read** (`gs`): a line width, a dash pattern or a
+  kind of corner set there (`/LJ`) is not seen, and such a line is drawn with what the
+  content last set.
+- **Thin lines are faint, not widened.** A line thinner than a pixel is painted as dark as
+  its share of the pixels it crosses, so a 0.1 point rule at screen size is a pale grey
+  line; some viewers draw every line at least a pixel wide. Only a width of 0 is taken to
+  mean one pixel.
+- **Colours of shapes are as plain as those of text.** Grey, RGB and CMYK by the number of
+  components; colour spaces are not read, so a colour of an Indexed, Separation or Lab space
+  comes out wrong. A shape filled with a pattern, or a line drawn with one, is left out and
+  counted by `dump` (text in a pattern is still drawn in the colour before it); shadings
+  (`sh`) are counted too. Nothing is transparent.
+- **CMYK colours with black in them are too light.** `k` and `K` turn CMYK into RGB as
+  (1 - c)(1 - k) for each of the three, where PDF's plain rule, which Ghostscript follows
+  when told to, is 1 - min(1, c + k): half cyan with half black comes out a quarter red
+  where it should have none. Text has the same colours. The pages of shapes use CMYK
+  colours without black, so the comparison with Ghostscript does not see it.
+- **A faint seam where two shapes meet.** Shapes that share an edge which falls inside a row
+  or column of pixels each cover part of those pixels, and the paper shows through a little
+  between them. Files that build an area out of strips or tiles show these seams at most
+  zooms.
+- **A curve has at most 128 straight pieces**, which keeps a quarter circle round up to about
+  3000 pixels across; beyond that its corners begin to show.
+- **Shapes and lines have only been compared with Ghostscript on the project's own four
+  pages.** No file from another program with shapes in it has been drawn.
+- Images and form XObjects are not drawn; `dump` counts them. A page with nothing else on
   it comes up empty, with no notice in the window.
 - A damaged file whose streams hold a whole PDF file of their own (an attachment) and give their
   length by reference can have the attachment's objects taken for its own during repair.
@@ -309,9 +404,13 @@ What works today (ticked), what is known to be wrong or missing in it, and every
 - [ ] Encrypted files: the standard security handler (RC4 and AES), empty and user passwords
 
 ### 2. Shapes
-- [ ] Paths: `m l c v y h re`, filling with both fill rules, stroking with widths, joins, caps,
-  miter limit and dashes
-- [ ] Clipping paths
+- [x] Paths: `m l c v y h re`, filled by the non-zero rule (`f`, `F`, and the fill of `B`, `b`)
+- [x] Filling by the even-odd rule (`f*`, and the fill of `B*`, `b*`)
+- [x] Lines along paths (`S s`, and the outline of `B b B* b*`) at any width, with the
+  default corners and ends
+- [x] Line joins (`j`): miter, round and bevel
+- [ ] Line caps, the miter limit and dashes (`J M d`) for lines along paths
+- [ ] Clipping paths (`W`, `W*`)
 - [ ] Colour spaces: DeviceGray/RGB/CMYK, CalGray/CalRGB/Lab, ICCBased (by component count),
   Indexed, Separation and DeviceN (through their tint transforms)
 - [ ] Extended graphics state (`gs`): line settings, font, constant alpha
@@ -386,3 +485,10 @@ What works today (ticked), what is known to be wrong or missing in it, and every
 - [ ] A TrueType font from another program to read: none is on this machine
 - [ ] Compressed PNG output (the pictures are stored uncompressed today)
 - [ ] Reference pictures for rendering tests, compared with a tolerance
+- [ ] Tests that can run side by side: the comparisons of text with Ghostscript all write
+  `ghostscript-glyphs.xml` in the build folder, so run together they can read each other's
+  (under `ctest -j8` two to four of them fail, under `-j4` they have passed); the suite has
+  to be run one test after another
+- [ ] A quicker unit test run: it takes about two minutes, 70 seconds of them in
+  `shapes_curves_agree_with_the_outline_point_by_point`, which tries 144 points in every
+  pixel of 42 pictures where only the pixels along an edge need more than one

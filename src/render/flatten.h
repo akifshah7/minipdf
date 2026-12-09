@@ -12,8 +12,10 @@ class Rasterizer;
 // The contours of an outline as closed polygons in device pixels. `m` maps
 // the outline's units to pixels. A curve becomes as many straight pieces as
 // keep the polygon within a twentieth of a pixel of it, so that a round
-// shape is round at any size.
-std::vector<std::vector<Point>> flatten(const font::Outline& outline, const Matrix& m);
+// shape is round at any size. `closed`, when given, gets an entry for each
+// contour: whether the outline closes it, which matters to a line drawn
+// along it and not to a fill.
+std::vector<std::vector<Point>> flatten(const font::Outline& outline, const Matrix& m, std::vector<char>* closed = nullptr);
 
 // Adds what an outline encloses, to be filled by the non-zero rule.
 void fillOutline(Rasterizer& r, const font::Outline& outline, const Matrix& m);

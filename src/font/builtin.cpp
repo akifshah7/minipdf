@@ -591,7 +591,7 @@ void addBuiltinGlyph(Rasterizer& r, char32_t unicode, double advance, Style styl
     // a slightly heavier pen, up to a share of its own size.
     const double radius = std::max(penRadius(style) * scale, std::min(0.4, 60 * scale)) + grow;
     if (!(radius > 0.01)) return;
-    for (const Polyline& line : lines) strokeLine(r, line.points, line.closed, radius);
+    for (const Polyline& line : lines) strokeWithRoundPen(r, line.points, line.closed, radius);
 }
 
 void addMissingGlyph(Rasterizer& r, double advance, const Matrix& m) {

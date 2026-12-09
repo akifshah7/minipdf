@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "font/outline.h"
 #include "pdf/font.h"
 
 namespace minipdf::pdf {
@@ -65,18 +66,60 @@ struct TextRun {
     bool outlines() const { return renderMode == 1 || renderMode == 2 || renderMode == 5 || renderMode == 6; }
 };
 
-// A shape that later content is clipped to: the glyphs of the text shown in
-// render modes 4 to 7 between one BT and its ET, within the shape that was
-// in force before (`parent`, or -1 for the whole page).
+// A shape that later text and shapes are clipped to: the glyphs of the text
+// shown in render modes 4 to 7 between one BT and its ET, within the shape
+// that was in force before (`parent`, or -1 for the whole page).
 struct ClipShape {
     int parent = -1;
     std::vector<TextRun> runs;
 };
 
+// How a line is drawn around a corner of its path, as `j` sets it. Mitre:
+// the outer edges run on until they meet in a point. Round: an arc around
+// the corner. Bevel: cut off straight across.
+enum class LineJoin : uint8_t { Miter = 0, Round = 1, Bevel = 2 };
+
+// A path that the page fills with one colour, or draws a line along.
+struct Shape {
+    // In page units, every point through the matrix that was in force when
+    // the file gave it. A subpath that the file left open is closed by a
+    // fill, as in PDF, and has two ends for a line.
+    font::Outline path;
+    Color color;
+    // Which of PDF's two rules says what is inside. Non-zero: where the
+    // path winds around a point a number of times that is not 0. Even-odd:
+    // where a line from the point outwards crosses the path an odd number
+    // of times, whichever way the path runs.
+    bool evenOdd = false;
+    // A line along the path instead of a fill: `lineWidth` wide in the
+    // units the content had when the line was drawn, and a, b, c, d say
+    // what those are in page units (the matrix in force then, without its
+    // offsets: x' = a*x + c*y, y' = b*x + d*y). The pen is round in the
+    // content's units, so where the matrix stretches them one way more than
+    // the other, the line is wider across that way. A width of 0 asks for
+    // the thinnest line there is.
+    bool stroked = false;
+    double lineWidth = 0;
+    double a = 1, b = 0, c = 0, d = 1;
+    // The corners of the line. A mitred corner whose point would be longer
+    // than ten line widths is bevelled.
+    LineJoin join = LineJoin::Miter;
+    // What the shape is clipped to: an entry of DisplayList::clips, or -1
+    // for the whole page.
+    int clip = -1;
+};
+
 // What a page draws, in page coordinates, ready to render at any zoom and to
-// search. Only text for now; shapes and images will join it in paint order.
+// search: text runs, filled shapes and lines. Images will join them.
 struct DisplayList {
     std::vector<TextRun> runs;
+    std::vector<Shape> shapes;
+    // The order they are painted in, each run and each shape once.
+    struct Item {
+        enum Kind : uint8_t { Run, Shape } kind;
+        uint32_t index;  // into runs or shapes
+    };
+    std::vector<Item> order;
     std::vector<ClipShape> clips;
 };
 

@@ -6,8 +6,13 @@ wrong, and what is planned.
 ## Unreleased
 
 The first working state, as of 2026-12-09: the viewer opens PDF files, plain, compressed or
-damaged, shows their text, and turns pages. Text in a TrueType font that the file embeds is
-drawn from that font's own outlines, anti-aliased; all other text is in a built-in font.
+damaged, shows their text, their filled shapes and their lines, and turns pages. Text in a
+TrueType font that the file embeds is drawn from that font's own outlines, anti-aliased; all
+other text is in a built-in font. The shapes are the newest of it, all from 2026-12-09:
+filled paths by both fill rules, lines along paths at any width, and the three kinds of
+corner that `j` sets. Below they are the entries Shapes, Lines and Line joins under
+**Viewer**, the pages of `mkpdf` for them under **Test tools**, the first four entries under
+Changed, and what they leave out under Known problems.
 Nothing has been released, and the only PDF files from elsewhere it has been tried on are two
 small ones from ImageMagick and one from Ghostscript.
 
@@ -51,6 +56,22 @@ small ones from ImageMagick and one from Ghostscript.
   `save` (PNG or PPM), `screenshot`, `info`, `dump`, `text`, `glyphs`, `timing`.
 - `font NAME` prints what was read from the program a font of the page embeds, and `outlines
   NAME [N]` the outlines of its glyphs.
+
+- Shapes: paths built with `m l c v y h re` and filled with `f` or `F` by the non-zero winding
+  rule or with `f*` by the even-odd rule, in the fill colour, anti-aliased like the text and
+  in paint order with it. Holes, overlaps and lines that cross themselves are filled as the
+  rule says; a shape is clipped by text used as a clip. `dump` has a line `shapes` with
+  their number and lists each with its box, colour and path, and `(even-odd)` where that is
+  its rule.
+- Lines: `S` draws a line along the path and `s` closes it first, in the stroke colour and at
+  the width `w` sets, to the fraction of a pixel (a width of 0 is one pixel). The pen is
+  round in the units `cm` has set. Ends are cut off square, which is PDF's default. `B`,
+  `b`, `B*` and `b*` draw the line over their fill. `dump` lists each line with its width
+  on the page; lines for which the file asks for dashes, other ends or another limit for
+  pointed corners are drawn plain and counted under `not drawn`.
+- Line joins: `j` sets the corners of a line to pointed up to ten line widths and cut off
+  beyond (0, a miter join, the default), round (1) or cut off straight across (2, a bevel
+  join). `dump` says of a line when its corners are round or cut off.
 
 **Reading files**
 - A hand-written lexer and parser; objects loaded on demand from a memory-mapped file;
@@ -123,6 +144,20 @@ small ones from ImageMagick and one from Ghostscript.
   glyph of the sample font filled as a shape, and the lines of the sample page and of the page
   of sizes as text. `tests/test_glyphdraw.cpp` checks the drawing against what the outlines
   enclose, from 40 pixels to the em down to 5.6.
+- `mkpdf shapes` writes a page of filled paths: lines, rectangles, curves, holes and overlaps,
+  colours, paint order with text, shapes through `cm` and clipped by text, and fine detail.
+  `mkpdf evenodd` writes a small page of the two fill rules: a star and rings of circles,
+  each filled with `f` and with `f*`. `mkpdf lines` writes a page of lines: widths from 0 to
+  8 points, open and closed paths, sharp corners, outlines over fills, curves, lines
+  through `cm` and lines thinner than a pixel. `mkpdf joins` writes a small page of the
+  three kinds of corner, the same eight paths drawn with each.
+  `tests/shapes_with_ghostscript.py` compares the shapes and lines of the four with
+  Ghostscript's pictures (for shapes the middle of the ink within 0.12 pixels and the ink
+  within 0.4%, for lines within 0.17 pixels and 0.5%, for the corners within 0.04 pixels
+  and 0.4%), and `tests/test_shapes.cpp` and
+  `tests/test_lines.cpp` check the paths and the drawing against areas worked out by hand
+  and, for lines, against how far a pen of their width reaches and what each kind of
+  corner covers.
 - `tests/word_spacing_with_ghostscript.py` checks against Ghostscript's drawing that word
   spacing leaves two-byte codes alone, and `tests/vertical_with_ghostscript.py` that a glyph
   written down the page hangs from the text position as its metrics say.
@@ -131,7 +166,7 @@ small ones from ImageMagick and one from Ghostscript.
   agree to 0.01 pt) and checks the font tables in the source against Ghostscript's fonts. On
   the page with stray bytes in its strings the two pass over the same 30 places and agree on
   all 1413 glyphs of the page.
-- 196 unit tests and 114 end-to-end runs under `ctest`, among them 80,000 randomly damaged
+- 238 unit tests and 125 end-to-end runs under `ctest`, among them 80,000 randomly damaged
   files and 6,000 randomly damaged fonts that must neither crash nor hang; a sanitizer build
   (`-DMINIPDF_SANITIZE=ON`). The tests
   compare the Flate code with zlib where zlib is installed. That is the only use of zlib, and
@@ -145,6 +180,19 @@ small ones from ImageMagick and one from Ghostscript.
 
 ### Changed
 
+- `dump` has a line `shapes` after `text` on every page (`shapes     none` where there are
+  none, else as in `4 filled, 47 lines`), and `filled or stroked shapes` is gone from `not
+  drawn`.
+- Page 2 of `mkpdf tour` shows its blue rectangle, and the line under it says so. The
+  compressed page is a few bytes shorter for it, so `broken badflate` now loses the page from
+  306 bytes in, where it was 346.
+- The display list keeps the order in which runs and shapes are painted (`DisplayList::order`),
+  and `font::Outline` has cubic curves. `render/stroke` can hand the pieces of a line to its
+  caller, and `flatten` says which contours an outline closes.
+- `strokeLine` in `render/stroke` takes one of the three kinds of corner and cuts the ends of
+  an open line off square; the round pen of the built-in font, which it drew by default, is
+  a function of its own beside it (`strokeWithRoundPen`). The built-in font is drawn as
+  before.
 - `dump` says of a font with an embedded TrueType program `embedded TrueType program read (101
   glyphs)`, or what is wrong with it, where it said `embedded program not read yet`; it still
   says that of CFF and Type 1 programs. A font descriptor that names a `/FontFile2` which is
@@ -216,7 +264,16 @@ small ones from ImageMagick and one from Ghostscript.
   these are refused with a message naming the cause.
 - A stream that leaves out its end marker is marked as damaged though all of it is shown, and
   overwritten RunLength data is not noticed by the filter itself.
-- Shapes, images, form XObjects and text in Type 3 fonts are not drawn. Embedded CFF and
+- Lines have PDF's default ends and limit for pointed corners only, and are never dashed
+  (`J`, `M` and `d` are read and not followed); line settings in the extended graphics state
+  (`gs`) are not read. Clipping paths are not applied, nor are patterns, shadings and
+  transparency drawn. Two shapes that meet along an edge inside a pixel show a faint seam.
+- CMYK colours with black in them come out too light: `k` and `K` use (1 - c)(1 - k) where
+  PDF's plain rule is 1 - min(1, c + k).
+- The tests have to run one after another: the comparisons of text with Ghostscript write
+  the same file, and under `ctest -j8` two to four of them fail. The unit tests take about
+  two minutes, 70 seconds of them in one test of filled curves.
+- Images, form XObjects and text in Type 3 fonts are not drawn. Embedded CFF and
   Type 1 fonts are not read, and their text shows in the built-in font.
 - Embedded TrueType fonts are drawn as their outlines are, not fitted to the pixel grid, so
   small type is softer than in viewers that fit it: at 100 dots per inch the sample font reads
@@ -227,8 +284,8 @@ small ones from ImageMagick and one from Ghostscript.
   uneven letters for uneven gaps at 6 points. Hinting, a fitting of the glyphs to the grid,
   would make the letters alike and keep the gaps even, and is put off; `FEATURES.md` has it
   under the planned work on fonts.
-  Outlined text in these fonts always has pointed corners and is never dashed (`j`, `M`,
-  `J` and `d` are not read).
+  Outlined text in these fonts always has pointed corners and is never dashed (`j` is
+  followed for lines along paths only, `M`, `J` and `d` not at all).
 - The TrueType reader and the drawing have only seen fonts written by the project's own
   writer, and those fonts as Ghostscript embeds them in a PDF: there is no other font file
   on the machine. Ghostscript and FreeType agree with it on every outline of the sample

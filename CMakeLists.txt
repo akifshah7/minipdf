@@ -88,6 +88,8 @@ add_executable(minipdf_tests
   tests/test_packed.cpp
   tests/test_truetype.cpp
   tests/test_glyphdraw.cpp
+  tests/test_shapes.cpp
+  tests/test_lines.cpp
 )
 target_link_libraries(minipdf_tests PRIVATE minipdf_app pdfwriter)
 # The Flate code is all written here. Where zlib is installed, the tests also
@@ -135,7 +137,7 @@ set_tests_properties(broken_read_badxref PROPERTIES FIXTURES_REQUIRED broken_bad
   PASS_REGULAR_EXPRESSION "the cross-reference stream cannot be unpacked.*text       38 runs, 976 glyphs.*page 4")
 add_test(NAME broken_read_badflate COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/broken-badflate.pdf -e "page 2; dump")
 set_tests_properties(broken_read_badflate PROPERTIES FIXTURES_REQUIRED broken_badflate
-  PASS_REGULAR_EXPRESSION "text       15 runs, 202 glyphs.*the page is damaged: its compressed data is damaged 346 bytes in")
+  PASS_REGULAR_EXPRESSION "text       14 runs, 190 glyphs.*the page is damaged: its compressed data is damaged 306 bytes in")
 foreach(kind shifted notrailer)
   add_test(NAME broken_read_${kind} COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/broken-${kind}.pdf -e "dump; last; text")
   set_tests_properties(broken_read_${kind} PROPERTIES FIXTURES_REQUIRED broken_${kind}
@@ -275,7 +277,44 @@ set_tests_properties(sizes_write PROPERTIES FIXTURES_SETUP sizes)
 add_test(NAME sizes_read COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/sample-sizes.pdf -e
   "dump; text; save ${CMAKE_BINARY_DIR}/sample-sizes.png 100")
 set_tests_properties(sizes_read PROPERTIES FIXTURES_REQUIRED sizes
-  PASS_REGULAR_EXPRESSION "fonts      /F1  SampleBlock, TrueType, WinAnsiEncoding, widths from the file, embedded TrueType program read \\(101 glyphs\\), drawn from the program\n  text       35 runs, 1254 glyphs\n  not drawn  nothing: everything on the page was drawn\n  warnings   none.*72.00    0.0  /F1    #000000  \"Type Sizes\".*404.00    6.00    0.0  /F1    #000000  \"1\".*4.00    0.0  /F1    #000000  \"5  4 pt: Footnotes are set this small.*#737373  \"6 pt in grey.*Type Sizes\nHeading at 48\n")
+  PASS_REGULAR_EXPRESSION "fonts      /F1  SampleBlock, TrueType, WinAnsiEncoding, widths from the file, embedded TrueType program read \\(101 glyphs\\), drawn from the program\n  text       35 runs, 1254 glyphs\n  shapes     none\n  not drawn  nothing: everything on the page was drawn\n  warnings   none.*72.00    0.0  /F1    #000000  \"Type Sizes\".*404.00    6.00    0.0  /F1    #000000  \"1\".*4.00    0.0  /F1    #000000  \"5  4 pt: Footnotes are set this small.*#737373  \"6 pt in grey.*Type Sizes\nHeading at 48\n")
+# The page of filled paths: every shape is read, nothing on the page is left
+# out, and `dump` lists the shapes with their boxes, colours and outlines.
+# The same page with its content packed reads alike.
+add_test(NAME shapes_write COMMAND mkpdf shapes ${CMAKE_BINARY_DIR}/sample-shapes.pdf)
+set_tests_properties(shapes_write PROPERTIES FIXTURES_SETUP shapes)
+add_test(NAME shapes_read COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/sample-shapes.pdf -e
+  "dump; save ${CMAKE_BINARY_DIR}/sample-shapes.png 100")
+set_tests_properties(shapes_read PROPERTIES FIXTURES_REQUIRED shapes
+  PASS_REGULAR_EXPRESSION "text       33 runs, 1160 glyphs\n  shapes     44 filled\n  not drawn  nothing: everything on the page was drawn\n  warnings   none.*  shapes         x0        y0        x1        y1  colour   path\n              54.00    632.00    154.00    696.00  #595959  1 subpath: 4 lines\n.*  72.00    412.00    136.00    476.00  #2961BF  2 subpaths: 8 curves\n.* 322.00    412.00    388.00    476.00  #1A8033  2 subpaths: 8 lines\n")
+add_test(NAME shapes_write_packed COMMAND mkpdf --packed shapes ${CMAKE_BINARY_DIR}/sample-shapes-packed.pdf)
+set_tests_properties(shapes_write_packed PROPERTIES FIXTURES_SETUP shapes_packed)
+add_test(NAME shapes_read_packed COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/sample-shapes-packed.pdf -e "info; dump")
+set_tests_properties(shapes_read_packed PROPERTIES FIXTURES_REQUIRED shapes_packed
+  PASS_REGULAR_EXPRESSION "packed in object streams.*33 runs, 1160 glyphs\n  shapes     44 filled\n  not drawn  nothing: everything on the page was drawn\n  warnings   none")
+# The page of the two fill rules: every path is filled once by each, and
+# `dump` says which shapes are filled by the even-odd rule.
+add_test(NAME evenodd_write COMMAND mkpdf evenodd ${CMAKE_BINARY_DIR}/sample-evenodd.pdf)
+set_tests_properties(evenodd_write PROPERTIES FIXTURES_SETUP evenodd)
+add_test(NAME evenodd_read COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/sample-evenodd.pdf -e
+  "dump; save ${CMAKE_BINARY_DIR}/sample-evenodd.png 100")
+set_tests_properties(evenodd_read PROPERTIES FIXTURES_REQUIRED evenodd
+  PASS_REGULAR_EXPRESSION "shown at   396 x 540 pt.*text       14 runs, 422 glyphs\n  shapes     8 filled\n  not drawn  nothing: everything on the page was drawn\n  warnings   none.* 151.96    375.64    228.04    448.00  #2961BF  1 subpath: 5 lines\n +281.96    375.64    358.04    448.00  #2961BF  1 subpath: 5 lines  \\(even-odd\\)\n.* 280.00     72.00    360.00    152.00  #2961BF  3 subpaths: 12 curves  \\(even-odd\\)\n")
+# The page of lines: every path is drawn, at its width, and `dump` lists the
+# lines with their widths on the page.
+add_test(NAME lines_write COMMAND mkpdf lines ${CMAKE_BINARY_DIR}/sample-lines.pdf)
+set_tests_properties(lines_write PROPERTIES FIXTURES_SETUP lines)
+add_test(NAME lines_read COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/sample-lines.pdf -e
+  "dump; save ${CMAKE_BINARY_DIR}/sample-lines.png 100")
+set_tests_properties(lines_read PROPERTIES FIXTURES_REQUIRED lines
+  PASS_REGULAR_EXPRESSION "text       34 runs, 968 glyphs\n  shapes     4 filled, 47 lines\n  not drawn  nothing: everything on the page was drawn\n  warnings   none.*  54.00    687.00    290.00    687.00  #000000  1 subpath: 1 line  \\(line as thin as can be\\)\n.*  54.00    512.00    154.00    568.00  #595959  1 subpath: 4 lines  \\(line 3 wide\\)\n +184.00    512.00    284.00    568.00  #CC261A  1 subpath: 2 lines  \\(line 3 wide\\)\n +314.00    512.00    414.00    568.00  #CC261A  1 subpath: 3 lines  \\(line 3 wide\\)\n.*#2961BF  1 subpath: 4 curves  \\(line 2.4 to 8 wide\\)\n")
+# The page of line joins: `dump` names the corners that are not the default.
+add_test(NAME joins_write COMMAND mkpdf joins ${CMAKE_BINARY_DIR}/sample-joins.pdf)
+set_tests_properties(joins_write PROPERTIES FIXTURES_SETUP joins)
+add_test(NAME joins_read COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/sample-joins.pdf -e
+  "dump; save ${CMAKE_BINARY_DIR}/sample-joins.png 100")
+set_tests_properties(joins_read PROPERTIES FIXTURES_REQUIRED joins
+  PASS_REGULAR_EXPRESSION "shown at   396 x 648 pt.*text       22 runs, 600 glyphs\n  shapes     3 filled, 24 lines\n  not drawn  nothing: everything on the page was drawn\n  warnings   none.* 158.00    518.00    210.00    544.00  #2961BF  1 subpath: 2 lines  \\(line 14 wide\\)\n +240.00    518.00    292.00    544.00  #2961BF  1 subpath: 2 lines  \\(line 14 wide, round corners\\)\n +322.00    518.00    374.00    544.00  #2961BF  1 subpath: 2 lines  \\(line 14 wide, corners cut off\\)\n.*#1A8033  1 subpath: 2 lines  \\(line 8 to 16 wide, corners cut off\\)\n")
 add_test(NAME font_write COMMAND mkpdf font ${CMAKE_BINARY_DIR}/sample-font.ttf)
 add_test(NAME broken_write_badfont COMMAND mkpdf broken badfont ${CMAKE_BINARY_DIR}/broken-badfont.pdf)
 set_tests_properties(broken_write_badfont PROPERTIES FIXTURES_SETUP broken_badfont)
@@ -341,6 +380,13 @@ if(GHOSTSCRIPT AND PYTHON3)
     $<TARGET_FILE:minipdf> $<TARGET_FILE:mkpdf>)
   set_tests_properties(truetype_drawing_ghostscript PROPERTIES
     PASS_REGULAR_EXPRESSION "94 glyphs at 100 points, filled as shapes by Ghostscript.*16 lines of the sample page in 6 embedded fonts.*21 lines of the page of sizes, 4 to 72 points.*embedded TrueType fonts are drawn as Ghostscript draws them")
+  # The pages of filled paths, of the two fill rules, of lines and of line joins against
+  # Ghostscript's pictures of them, shape by shape: where each is, how much
+  # ink it has, and its pixels.
+  add_test(NAME shapes_ghostscript COMMAND ${PYTHON3} ${CMAKE_SOURCE_DIR}/tests/shapes_with_ghostscript.py
+    $<TARGET_FILE:minipdf> $<TARGET_FILE:mkpdf>)
+  set_tests_properties(shapes_ghostscript PROPERTIES
+    PASS_REGULAR_EXPRESSION "mkpdf shapes: 44 shapes in 22 groups, 0 of the shapes filled by the even-odd rule and 0 of them lines; left out are 3 of the groups.*14 groups of filled shapes at 100 dots per inch.*5 groups of fine detail at 172 dots per inch.*mkpdf evenodd: 8 shapes in 8 groups, 4 of the shapes filled by the even-odd rule and 0 of them lines; left out are 0 of the groups.*8 groups of filled shapes at 172 dots per inch.*mkpdf lines: 51 shapes in 29 groups, 1 of the shapes filled by the even-odd rule and 47 of them lines; left out are 0 of the groups with text across or around them and 2 of lines of width 0.*16 groups of lines at 100 dots per inch.*17 groups of lines at 172 dots per inch.*mkpdf joins: 27 shapes in 24 groups, 0 of the shapes filled by the even-odd rule and 24 of them lines; left out are 0 of the groups with text across or around them and 0 of lines of width 0.*24 groups of lines at 100 dots per inch.*24 groups of lines at 172 dots per inch.*paths are filled and drawn as Ghostscript fills and draws them")
   add_test(NAME font_tables_ghostscript COMMAND ${PYTHON3} ${CMAKE_SOURCE_DIR}/scripts/make_font_tables.py --check
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 endif()

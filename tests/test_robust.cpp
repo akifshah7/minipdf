@@ -51,7 +51,8 @@ std::string sample(int mode = 0, const char* filters = nullptr) {
         pdfwriter::Page& p = w.addPage();
         p.font("Helvetica-Bold", 20).text(72, 700, "Heading " + std::to_string(i));
         p.font("Times-Roman", 11).paragraph(72, 670, 400, 14, "Some running text (with parentheses) and \\ a backslash, long enough to wrap onto a second line of the page.");
-        p.raw("q 2 0 0 2 10 10 cm BT /F1 9 Tf 1 0 0.2 1 30 40 Tm [(kern) -120 (ed)] TJ T* (x) ' ET Q 0 0 5 5 re f");
+        p.raw("q 2 0 0 2 10 10 cm BT /F1 9 Tf 1 0 0.2 1 30 40 Tm [(kern) -120 (ed)] TJ T* (x) ' ET Q 0 0 5 5 re f "
+              "3 w 1 j 20 20 m 90 60 l 40 80 120 80 150 20 c S 0.5 w 2 j 200 20 30 40 re B");
     }
     return w.build();
 }

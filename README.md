@@ -12,7 +12,10 @@ now, are read with `/Identity-H`, `/Identity-V` or a CMap of the file's own: cod
 four bytes, `/W` widths, the text from their `/ToUnicode` maps, and vertical writing.
 Text in a TrueType font that the file embeds is drawn from the font's own outlines,
 anti-aliased; fonts that are not embedded, and embedded fonts of the other kinds, show in the
-built-in font. Shapes, images and the other kinds of font inside files are next. `FEATURES.md` lists what works, what is
+built-in font. Filled paths are drawn, by either of PDF's fill rules, and lines along paths
+at any width; dashes, clipping paths, images and the other kinds of font inside files are
+next.
+`FEATURES.md` lists what works, what is
 known to be wrong and what is planned; `CHANGELOG.md` has the history; `DESIGN.md` explains how
 it is built.
 
@@ -162,6 +165,68 @@ built-in font draws it:
     ./build/mkpdf broken badfont scratch/badfont.pdf
     ./build/minipdf --no-window scratch/badfont.pdf -e "outlines F2"
 
+## Shapes
+
+Paths of lines and curves (`m l c v y h re`) that a page fills are drawn, in the fill colour
+and in paint order with the text, with the same anti-aliasing as glyphs. `f` and `F` fill by
+the non-zero winding rule and `f*` by the even-odd rule. `mkpdf shapes` writes a page of
+shapes filled by the first:
+
+    ./build/mkpdf shapes scratch/shapes.pdf
+    ./build/minipdf scratch/shapes.pdf
+    ./build/minipdf --no-window scratch/shapes.pdf -e "dump; save scratch/shapes.png 100"
+
+![The page of shapes in minipdf at 100 dots per inch](docs/shapes/shapes-sample.png)
+
+`dump` lists every shape with the box around its points, its colour and what its path is
+made of:
+
+    shapes         x0        y0        x1        y1  colour   path
+                54.00    632.00    154.00    696.00  #595959  1 subpath: 4 lines
+                72.00    412.00    136.00    476.00  #2961BF  2 subpaths: 8 curves
+
+`mkpdf evenodd` writes a small page with four paths, each filled by both rules, to see what
+each makes of a line that crosses itself and of circles inside each other:
+
+    ./build/mkpdf evenodd scratch/evenodd.pdf
+    ./build/minipdf --no-window scratch/evenodd.pdf -e "dump; save scratch/evenodd.png 100"
+
+![The page of the two fill rules in minipdf at 100 dots per inch](docs/shapes/evenodd-sample.png)
+
+`S` draws a line along a path and `s` closes the path first, in the stroke colour and at the
+width `w` sets; `B` and `b` fill a path and draw the line over the fill. Ends are cut off
+square, as PDF has them unless a file says otherwise. `mkpdf lines` writes a page of lines:
+
+    ./build/mkpdf lines scratch/lines.pdf
+    ./build/minipdf --no-window scratch/lines.pdf -e "dump; save scratch/lines.png 100"
+
+![The page of lines in minipdf at 100 dots per inch](docs/shapes/lines-sample.png)
+
+`dump` says of each line how wide it is on the page:
+
+                54.00    512.00    154.00    568.00  #595959  1 subpath: 4 lines  (line 3 wide)
+               450.00    184.80    538.00    211.20  #2961BF  1 subpath: 4 curves  (line 2.4 to 8 wide)
+
+`j` sets the corners of a line: 0 for a miter join, PDF's default, which draws the corner out
+to a point (up to ten line widths long, beyond which it is cut off), 1 for a round join and
+2 for a bevel join, cut off straight across. `mkpdf joins` writes a small page with the same
+paths drawn each way:
+
+    ./build/mkpdf joins scratch/joins.pdf
+    ./build/minipdf --no-window scratch/joins.pdf -e "dump; save scratch/joins.png 100"
+
+![The page of line joins in minipdf at 100 dots per inch](docs/shapes/joins-sample.png)
+
+`dump` names the corners that are not the default:
+
+               240.00    518.00    292.00    544.00  #2961BF  1 subpath: 2 lines  (line 14 wide, round corners)
+               322.00    518.00    374.00    544.00  #2961BF  1 subpath: 2 lines  (line 14 wide, corners cut off)
+
+Dashes, round and square ends, another limit for pointed corners (`d`, `J`, `M`) and clipping
+paths (`W`) are not followed yet: such lines are drawn solid with the default ends and
+limit, and `dump` counts them under `not drawn`. Ghostscript draws the four pages for
+comparison in `tests/shapes_with_ghostscript.py`.
+
 ## Script mode
 
 A script runs commands against the same viewer and window that the keyboard drives, then exits:
@@ -170,7 +235,7 @@ A script runs commands against the same viewer and window that the keyboard driv
     ./build/minipdf --no-window -e "open scratch/tour.pdf; page 2; text; save scratch/page2.png 150"
 
 `info` prints what was read from the file, `dump` what was read from the current page (fonts,
-every text run with its position, and what was not drawn), `text` the page's text, `glyphs`
+every text run with its position, every filled shape and line, and what was not drawn), `text` the page's text, `glyphs`
 every glyph with its place, advance, font, code and text, `font` and `outlines` what was read
 from a font program the file embeds. `save` writes the page as PNG or PPM. `--no-window` needs no display. `./build/minipdf --help` lists all
 commands. Without a real screen, run the window under `xvfb-run -a`.

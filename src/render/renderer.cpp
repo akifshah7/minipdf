@@ -4,6 +4,9 @@
 #include <cmath>
 
 #include "font/metrics.h"
+#include "render/flatten.h"
+#include "render/raster.h"
+#include "render/stroke.h"
 
 namespace minipdf {
 
@@ -185,16 +188,16 @@ public:
     ClipMasks(const pdf::DisplayList& list, const Matrix& toDevice, const Pixmap& dst, GlyphPainter& painter)
         : list_(list), toDevice_(toDevice), w_(dst.w), h_(dst.h), painter_(painter) {
         const size_t count = list.clips.size();
-        const size_t never = list.runs.size();
-        // A shape is needed by the runs clipped to it, and by each shape
-        // made within it until that one's own mask exists.
+        const size_t never = list.order.size();
+        // A shape is needed by what is painted clipped to it, and by each
+        // shape made within it until that one's own mask exists.
         std::vector<size_t> first(count, never);
         until_.assign(count, 0);
-        for (size_t r = 0; r < list.runs.size(); ++r) {
-            const int clip = list.runs[r].clip;
+        for (size_t at = 0; at < list.order.size(); ++at) {
+            const int clip = clipOf(list, list.order[at]);
             if (clip < 0 || static_cast<size_t>(clip) >= count) continue;
-            first[static_cast<size_t>(clip)] = std::min(first[static_cast<size_t>(clip)], r);
-            until_[static_cast<size_t>(clip)] = r;
+            first[static_cast<size_t>(clip)] = std::min(first[static_cast<size_t>(clip)], at);
+            until_[static_cast<size_t>(clip)] = at;
         }
         for (size_t c = count; c-- > 0;) {
             const int parent = list.clips[c].parent;
@@ -205,18 +208,24 @@ public:
         masks_.resize(count);
     }
 
-    // The mask for a run's clip, or null when the run is not clipped.
-    const std::vector<uint8_t>* forRun(size_t runIndex) {
+    // The mask for the clip of the item at a place in the paint order, or
+    // null when it is not clipped.
+    const std::vector<uint8_t>* at(size_t place) {
         // Masks that nothing from here on needs give their memory back.
         for (size_t c = 0; c < masks_.size(); ++c) {
-            if (!masks_[c].empty() && until_[c] < runIndex) std::vector<uint8_t>().swap(masks_[c]);
+            if (!masks_[c].empty() && until_[c] < place) std::vector<uint8_t>().swap(masks_[c]);
         }
-        const int clip = list_.runs[runIndex].clip;
+        const int clip = clipOf(list_, list_.order[place]);
         if (clip < 0 || static_cast<size_t>(clip) >= masks_.size()) return nullptr;
         return &mask(static_cast<size_t>(clip));
     }
 
 private:
+    static int clipOf(const pdf::DisplayList& list, const pdf::DisplayList::Item& item) {
+        if (item.kind == pdf::DisplayList::Item::Run) return item.index < list.runs.size() ? list.runs[item.index].clip : -1;
+        return item.index < list.shapes.size() ? list.shapes[item.index].clip : -1;
+    }
+
     const std::vector<uint8_t>& mask(size_t index) {
         std::vector<uint8_t>& mask = masks_[index];
         if (!mask.empty()) return mask;
@@ -251,7 +260,130 @@ private:
     int w_, h_;
     GlyphPainter& painter_;
     std::vector<std::vector<uint8_t>> masks_;
-    std::vector<size_t> until_;  // the last run that needs each mask
+    std::vector<size_t> until_;  // the last place in the paint order that needs each mask
+};
+
+// The rasterizer takes no point further out than ten million pixels. A
+// polygon that reaches beyond this many is cut down to the square of that
+// size around the origin first, which no pixmap comes near.
+const double kFar = 1e6;
+
+// Cuts a polygon down to the square from -kFar to kFar each way. What is
+// cut off is replaced by pieces along the sides of the square, so every
+// point inside it is wound around as often as before, which keeps it
+// inside or outside by either fill rule.
+void clipToFar(std::vector<Point>& polygon, std::vector<Point>& scratch) {
+    for (int side = 0; side < 4; ++side) {
+        const double limit = side % 2 == 0 ? -kFar : kFar;
+        const bool across = side < 2;  // a side that bounds x
+        auto inside = [&](const Point& p) {
+            const double v = across ? p.x : p.y;
+            return side % 2 == 0 ? v >= limit : v <= limit;
+        };
+        auto crossing = [&](const Point& a, const Point& b) {
+            if (across) return Point{limit, a.y + (limit - a.x) / (b.x - a.x) * (b.y - a.y)};
+            return Point{a.x + (limit - a.y) / (b.y - a.y) * (b.x - a.x), limit};
+        };
+        scratch.clear();
+        for (size_t i = 0; i < polygon.size(); ++i) {
+            const Point& a = polygon[i];
+            const Point& b = polygon[(i + 1) % polygon.size()];
+            if (inside(a)) {
+                scratch.push_back(a);
+                if (!inside(b)) scratch.push_back(crossing(a, b));
+            } else if (inside(b)) {
+                scratch.push_back(crossing(a, b));
+            }
+        }
+        polygon.swap(scratch);
+    }
+}
+
+// Whether a polygon is made of numbers, and whether it reaches beyond kFar.
+bool sound(const Point* points, size_t count, bool& far) {
+    far = false;
+    for (size_t i = 0; i < count; ++i) {
+        if (!std::isfinite(points[i].x) || !std::isfinite(points[i].y)) return false;
+        far = far || std::fabs(points[i].x) > kFar || std::fabs(points[i].y) > kFar;
+    }
+    return true;
+}
+
+// Paints the shapes of a page: fills, and lines along paths.
+class ShapePainter {
+public:
+    void paintShape(const pdf::Shape& shape, const Matrix& toDevice, Pixmap& dst, const std::vector<uint8_t>* mask,
+                    std::vector<uint8_t>& scratch) {
+        raster_.clear();
+        raster_.setBand(0, dst.h);
+        if (shape.stroked) addLine(shape, toDevice);
+        else addFill(shape, toDevice);
+        if (raster_.empty()) return;
+        const uint32_t color = shape.color.rgb();
+        // The pieces of a line overlap and all wind one way, so the
+        // non-zero rule fills each place they cover once.
+        raster_.begin(0, 0, dst.w, dst.h, shape.evenOdd && !shape.stroked);
+        int y, x, n;
+        const uint8_t* coverage;
+        while (raster_.nextRow(y, x, coverage, n)) paint(dst, {x, y, n, 1, coverage}, color, mask, scratch);
+    }
+
+private:
+    void addFill(const pdf::Shape& shape, const Matrix& toDevice) {
+        for (std::vector<Point>& contour : flatten(shape.path, toDevice)) {
+            bool far;
+            if (!sound(contour.data(), contour.size(), far)) continue;
+            if (far) clipToFar(contour, spare_);
+            raster_.addPolygon(contour.data(), static_cast<int>(contour.size()));
+        }
+    }
+
+    // The line is what a round pen of the line's width covers as it is
+    // dragged along the path, in the units the content had: where the
+    // matrix of that moment stretches them one way more than the other, the
+    // pen is an ellipse on the page. So the path is taken to a space where
+    // the pen is round again, the line is made there, and its pieces are
+    // brought back. That space is the content's units scaled evenly to the
+    // size of pixels, so that a length there is about as long in pixels.
+    void addLine(const pdf::Shape& shape, const Matrix& toDevice) {
+        const Matrix pen = Matrix{shape.a, shape.b, shape.c, shape.d, 0, 0}.then(
+            Matrix{toDevice.a, toDevice.b, toDevice.c, toDevice.d, 0, 0});
+        const double scale = std::sqrt(std::fabs(pen.a * pen.d - pen.b * pen.c));
+        Matrix back;      // from that space to pixels: the identity for a hairline
+        double radius = 0.5;
+        if (shape.lineWidth > 0) {
+            // A pen squeezed flat covers nothing.
+            if (!(scale > 0) || !std::isfinite(scale)) return;
+            back = {pen.a / scale, pen.b / scale, pen.c / scale, pen.d / scale, 0, 0};
+            radius = shape.lineWidth * scale / 2;
+        }
+        if (!std::isfinite(radius)) return;
+        const double det = back.a * back.d - back.b * back.c;   // 1 or -1
+        const Matrix there{back.d / det, -back.b / det, -back.c / det, back.a / det, 0, 0};
+
+        const StrokePiece piece = [&](Point* points, int count) {
+            pieceBuffer_.assign(points, points + count);
+            for (Point& p : pieceBuffer_) p = back.apply(p);
+            bool far;
+            if (!sound(pieceBuffer_.data(), pieceBuffer_.size(), far)) return;
+            if (far) clipToFar(pieceBuffer_, spare_);
+            addStrokePiece(raster_, pieceBuffer_.data(), static_cast<int>(pieceBuffer_.size()));
+        };
+        const Join join = shape.join == pdf::LineJoin::Round ? Join::Round
+                          : shape.join == pdf::LineJoin::Bevel ? Join::Bevel : Join::Miter;
+        std::vector<char> closed;
+        std::vector<std::vector<Point>> contours = flatten(shape.path, toDevice, &closed);
+        for (size_t i = 0; i < contours.size(); ++i) {
+            std::vector<Point>& contour = contours[i];
+            bool far;
+            if (!sound(contour.data(), contour.size(), far)) continue;
+            for (Point& p : contour) p = there.apply(p);
+            strokeLine(piece, contour, closed[i] != 0, radius, join);
+        }
+    }
+
+    Rasterizer raster_;
+    std::vector<Point> spare_, pieceBuffer_;
 };
 
 }  // namespace
@@ -272,14 +404,21 @@ Matrix pageToDevice(const pdf::Document::Page& page, double scale, int* width, i
 
 void drawDisplayList(const pdf::DisplayList& list, const Matrix& toDevice, Pixmap& dst, GlyphCache& cache) {
     GlyphPainter painter(cache, dst.w, dst.h);
+    ShapePainter shapes;
     ClipMasks clips(list, toDevice, dst, painter);
     std::vector<uint8_t> scratch;
     const double deviceScale = std::sqrt(std::fabs(toDevice.a * toDevice.d - toDevice.b * toDevice.c));
-    for (size_t r = 0; r < list.runs.size(); ++r) {
-        const pdf::TextRun& run = list.runs[r];
+    for (size_t at = 0; at < list.order.size(); ++at) {
+        const pdf::DisplayList::Item& item = list.order[at];
+        if (item.kind == pdf::DisplayList::Item::Shape) {
+            if (item.index < list.shapes.size()) shapes.paintShape(list.shapes[item.index], toDevice, dst, clips.at(at), scratch);
+            continue;
+        }
+        if (item.index >= list.runs.size()) continue;
+        const pdf::TextRun& run = list.runs[item.index];
         // Modes 3 and 7 paint nothing: invisible text, and text that only clips.
         if (!run.font || (!run.fills() && !run.outlines())) continue;
-        const std::vector<uint8_t>* mask = clips.forRun(r);
+        const std::vector<uint8_t>* mask = clips.at(at);
         GlyphKey key = keyFor(run, toDevice);
         const uint32_t fill = run.color.rgb(), stroke = run.stroke.rgb();
         for (const pdf::Glyph& g : run.glyphs) {

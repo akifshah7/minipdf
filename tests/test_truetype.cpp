@@ -66,6 +66,11 @@ std::string pathText(const Outline& outline) {
                 out += " Q" + point();
                 out += point();
                 break;
+            case Outline::Op::Cubic:
+                out += " C" + point();
+                out += point();
+                out += point();
+                break;
             case Outline::Op::Close:
                 out += " Z";
                 break;

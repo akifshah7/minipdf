@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
 #include <map>
 #include <string>
 #include <vector>
@@ -54,6 +55,24 @@ const char* const kUsage =
     "                           one page in one embedded TrueType font at mixed sizes:\n"
     "                           headings from 72 points down, body text with raised\n"
     "                           footnote marks, and footnotes down to 4 points\n"
+    "  mkpdf [OPTIONS] shapes OUT.pdf\n"
+    "                           one page of filled paths: lines, rectangles and curves,\n"
+    "                           holes and overlaps by the winding number, colours, paint\n"
+    "                           order, shapes turned by cm and clipped by text, and fine\n"
+    "                           detail\n"
+    "  mkpdf [OPTIONS] evenodd OUT.pdf\n"
+    "                           one small page of PDF's two fill rules: a star and rings of\n"
+    "                           circles, each filled by the non-zero rule (f) and by the\n"
+    "                           even-odd rule (f*)\n"
+    "  mkpdf [OPTIONS] lines OUT.pdf\n"
+    "                           one page of lines along paths (S, s) and outlines of filled\n"
+    "                           shapes (B, b, B*): widths from the thinnest there is to 8\n"
+    "                           points, open and closed paths, corners down to 8 degrees,\n"
+    "                           curves, colours, lines through cm, and fine lines\n"
+    "  mkpdf [OPTIONS] joins OUT.pdf\n"
+    "                           one small page of PDF's three kinds of corner for a line:\n"
+    "                           the same paths drawn with a miter join (0 j), a round join\n"
+    "                           (1 j) and a bevel join (2 j), side by side\n"
     "  mkpdf font OUT.ttf       the font those files embed, as a TrueType font file\n"
     "  mkpdf [OPTIONS] glyphs OUT.pdf\n"
     "                           every character the viewer's built-in font can draw, in\n"
@@ -214,7 +233,7 @@ void tour(Writer& w) {
         p.raw("BT /" + f + " 1 Tf 18 0 0 18 72 305 Tm (Size from Tm: font size 1, matrix scale 18) Tj ET");
         p.raw("BT /" + f + " 12 Tf 72 280 Td <48657820737472696e67> Tj ( and \\(escaped\\) \\101\\102\\103) Tj ET");
         p.raw("0.2 0.4 0.9 rg 72 200 200 40 re f 0 0 0 rg");
-        p.raw("BT /" + f + " 10 Tf 72 185 Td (A blue rectangle belongs above this line; shapes are not drawn yet.) Tj ET");
+        p.raw("BT /" + f + " 10 Tf 72 185 Td (The blue rectangle above this line is a path that the viewer fills.) Tj ET");
         p.font("Helvetica", 9).textCentered(306, 40, "page 2");
     }
 
@@ -1695,6 +1714,501 @@ void trueTypeSample(Writer& w, FontFault fault = FontFault::None) {
     }
 }
 
+// The numbers of a path operator, then the operator.
+std::string path(std::initializer_list<double> numbers, const char* op) {
+    std::string out;
+    for (double v : numbers) out += num(v) + " ";
+    return out + op + " ";
+}
+
+// A circle as a closed subpath of four curves, counter-clockwise from its
+// right-most point, or clockwise.
+std::string circle(double cx, double cy, double r, bool clockwise = false) {
+    const double k = 0.5522847498 * r, s = clockwise ? -1 : 1;
+    return path({cx + r, cy}, "m") + path({cx + r, cy + s * k, cx + k, cy + s * r, cx, cy + s * r}, "c") +
+           path({cx - k, cy + s * r, cx - r, cy + s * k, cx - r, cy}, "c") +
+           path({cx - r, cy - s * k, cx - k, cy - s * r, cx, cy - s * r}, "c") +
+           path({cx + k, cy - s * r, cx + r, cy - s * k, cx + r, cy}, "c") + "h ";
+}
+
+// A square as a closed subpath of lines, counter-clockwise from its
+// bottom-left corner, or clockwise.
+std::string square(double x, double y, double side, bool clockwise = false) {
+    if (clockwise) {
+        return path({x, y}, "m") + path({x, y + side}, "l") + path({x + side, y + side}, "l") + path({x + side, y}, "l") + "h ";
+    }
+    return path({x, y}, "m") + path({x + side, y}, "l") + path({x + side, y + side}, "l") + path({x, y + side}, "l") + "h ";
+}
+
+// One page of paths that are filled by the non-zero winding rule: what the
+// path operators build, what the rule makes of contours inside and across
+// each other, colours and paint order with text, and detail thinner than a
+// pixel. Nothing on it is stroked, so a viewer that fills paths draws all
+// of it.
+void shapesSample(Writer& w) {
+    w.setInfo("minipdf shapes sample", "mkpdf");
+    Page& p = w.addPage();
+    const double left = 54, step = 130, pi = 3.14159265358979323846;
+    // Each row has four cells, `step` apart; a cell's shape is about 100
+    // wide and 64 high, above its label.
+    auto heading = [&](double y, const std::string& title) {
+        p.color(0, 0, 0).font("Helvetica-Bold", 10).text(left, y, title);
+    };
+    auto label = [&](int cell, double y, const std::string& text) {
+        p.color(0.45, 0.45, 0.45).font("Helvetica", 7.5).text(left + step * cell, y, text);
+        p.color(0, 0, 0);
+    };
+    // The operators of a shape, kept apart from the colour the writer has set.
+    auto draw = [&](const std::string& operators) { p.raw("q " + operators + "Q"); };
+
+    p.font("Helvetica-Bold", 19).text(left, 744, "Shapes: paths of lines and curves, filled");
+    p.color(0.45, 0.45, 0.45).font("Helvetica", 8.5).text(
+        left, 730, "Every shape on this page is a path filled by the non-zero winding rule. Nothing is stroked.");
+    p.color(0, 0, 0);
+
+    // What the path operators build.
+    heading(706, "Lines: m, l, h and re");
+    double y = 632;
+    draw("0.35 g " + path({left, y, 100, 64}, "re") + "f ");
+    label(0, y - 12, "re  a rectangle");
+    draw("0.8 0.15 0.1 rg " + path({left + step, y}, "m") + path({left + step + 100, y}, "l") +
+         path({left + step + 50, y + 64}, "l") + "h f ");
+    label(1, y - 12, "m l l h  a triangle");
+    // Left open: filling closes it from its last point to its first.
+    draw("0.1 0.5 0.2 rg " + path({left + 2 * step, y}, "m") + path({left + 2 * step + 70, y}, "l") +
+         path({left + 2 * step + 100, y + 32}, "l") + path({left + 2 * step + 70, y + 64}, "l") +
+         path({left + 2 * step, y + 64}, "l") + path({left + 2 * step + 30, y + 32}, "l") + "f ");
+    label(2, y - 12, "left open: the fill closes it");
+    {
+        // A five-pointed star as one line through every second corner of a
+        // pentagon. The line goes twice around the middle, which is
+        // therefore inside.
+        const double cx = left + 3 * step + 50, cy = y + 30, r = 36;
+        std::string star = "0.16 0.38 0.75 rg ";
+        for (int i = 0; i < 5; ++i) {
+            const double a = (90 + 144 * i) * pi / 180;
+            star += path({cx + r * std::cos(a), cy + r * std::sin(a)}, i == 0 ? "m" : "l");
+        }
+        draw(star + "h f ");
+        label(3, y - 12, "one line that crosses itself");
+    }
+
+    heading(596, "Curves: c, v and y");
+    y = 522;
+    draw("0.16 0.38 0.75 rg " + circle(left + 50, y + 32, 32) + "f ");
+    label(0, y - 12, "four c  a circle");
+    // v starts along the line it comes from, y ends along the line to its end.
+    draw("0.1 0.5 0.2 rg " + path({left + step, y}, "m") + path({left + step + 100, y, left + step + 100, y + 64}, "v") +
+         path({left + step, y + 64, left + step, y}, "y") + "f ");
+    label(1, y - 12, "v and y  a leaf");
+    draw("0.8 0.15 0.1 rg " + path({left + 2 * step + 50, y + 2}, "m") +
+         path({left + 2 * step - 12, y + 44, left + 2 * step + 18, y + 84, left + 2 * step + 50, y + 48}, "c") +
+         path({left + 2 * step + 82, y + 84, left + 2 * step + 112, y + 44, left + 2 * step + 50, y + 2}, "c") + "f ");
+    label(2, y - 12, "two c  a heart");
+    {
+        // The same circle through a matrix that widens and turns it.
+        const double a = 25 * pi / 180;
+        draw("0.55 0.3 0.7 rg " + path({1.5 * std::cos(a), 1.5 * std::sin(a), -0.6 * std::sin(a), 0.6 * std::cos(a),
+                                       left + 3 * step + 50, y + 32}, "cm") + circle(0, 0, 32) + "f ");
+        label(3, y - 12, "the circle through cm: widened, turned");
+    }
+
+    // The winding rule: a contour inside or across another.
+    heading(486, "A contour inside or across another: the winding number decides");
+    y = 412;
+    draw("0.16 0.38 0.75 rg " + circle(left + 50, y + 32, 32) + circle(left + 50, y + 32, 17, true) + "f ");
+    label(0, y - 12, "the other way round: a hole");
+    draw("0.16 0.38 0.75 rg " + circle(left + step + 50, y + 32, 32) + circle(left + step + 50, y + 32, 17) + "f ");
+    label(1, y - 12, "the same way round: no hole");
+    draw("0.1 0.5 0.2 rg " + square(left + 2 * step + 8, y, 44) + square(left + 2 * step + 30, y + 20, 44) + "f ");
+    label(2, y - 12, "across each other, the same way");
+    draw("0.1 0.5 0.2 rg " + square(left + 3 * step + 8, y, 44) + square(left + 3 * step + 30, y + 20, 44, true) + "f ");
+    label(3, y - 12, "the other way: the overlap is left out");
+
+    heading(376, "Colour and paint order");
+    y = 302;
+    // Grey, RGB and CMYK; each disc covers part of the one before.
+    draw("0.6 g " + circle(left + 30, y + 34, 28) + "f 0.95 0.6 0.1 rg " + circle(left + 52, y + 30, 28) +
+         "f 0.9 0.1 0 0 k " + circle(left + 72, y + 34, 28) + "f ");
+    label(0, y - 12, "g, rg and k, each over the last");
+    {
+        draw("0.98 0.85 0.3 rg " + path({left + step, y + 34, 100, 30}, "re") + "f ");
+        p.font("Helvetica-Bold", 15).text(left + step + 6, y + 43, "text on top");
+        p.font("Helvetica-Bold", 15).text(left + step + 6, y + 9, "text below");
+        draw("0.98 0.85 0.3 rg " + path({left + step + 46, y, 54, 30}, "re") + "f ");
+        label(1, y - 12, "text over a shape, a shape over text");
+    }
+    {
+        // A fan of bars, each through its own matrix inside q and Q.
+        std::string fan;
+        for (int i = 0; i < 12; ++i) {
+            const double a = (15.0 * i) * pi / 180, shade = i / 11.0;
+            fan += "q " + path({std::cos(a), std::sin(a), -std::sin(a), std::cos(a), left + 2 * step + 50, y}, "cm") +
+                   path({0.9 - 0.75 * shade, 0.25 + 0.3 * shade, 0.2 + 0.6 * shade}, "rg") + path({14, -2.5, 36, 5}, "re") +
+                   "f Q ";
+        }
+        draw(fan);
+        label(2, y - 12, "q cm re f Q, twelve times");
+    }
+    {
+        // Text in render mode 7 paints nothing and becomes the clip; the
+        // bands after it show inside the letters only. Each band reaches
+        // a point under the next, so that no seam shows between them.
+        const std::string bold = p.font("Helvetica-Bold", 40).fontName();
+        std::string bands = "BT /" + bold + " 40 Tf 7 Tr " + num(left + 3 * step) + " " + num(y + 14) + " Td (CLIP) Tj ET ";
+        for (int i = 0; i < 10; ++i) {
+            bands += path({0.15 + 0.08 * i, 0.3, 0.85 - 0.07 * i}, "rg") + path({left + 3 * step - 2, y + 10 + 3.6 * i, 104, 4.6}, "re") + "f ";
+        }
+        draw(bands);
+        label(3, y - 12, "bands clipped by text (Tr 7)");
+    }
+
+    heading(266, "Fine detail");
+    y = 192;
+    {
+        // Bars from a twentieth of a point to three points wide, at places
+        // that fall anywhere between the pixels.
+        const double widths[] = {0.05, 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3};
+        std::string bars = "0 g ";
+        double x = left + 2.3;
+        for (double width : widths) {
+            bars += path({x, y, width, 64}, "re");
+            x += width + 9.37;
+        }
+        draw(bars + "f ");
+        label(0, y - 12, "bars 0.05 to 3 points wide");
+    }
+    // A wedge five points high at one end and nothing at the other.
+    draw("0 g " + path({left + step, y + 30}, "m") + path({left + step + 100, y + 32.5}, "l") +
+         path({left + step, y + 35}, "l") + "f " + path({left + step, y + 6}, "m") + path({left + step + 100, y + 6.5}, "l") +
+         path({left + step, y + 7}, "l") + "f ");
+    label(1, y - 12, "wedges that thin to nothing");
+    {
+        std::string discs = "0.16 0.38 0.75 rg ";
+        double x = left + 2 * step + 1;
+        for (double r : {0.25, 0.5, 1.0, 1.5, 2.5, 4.0, 6.0, 9.0}) {
+            x += r;
+            discs += circle(x, y + 32, r);
+            x += r + 5.3;
+        }
+        draw(discs + "f ");
+        label(2, y - 12, "discs from half a point across to 18");
+    }
+    {
+        // A star of 36 spikes, each under three points wide at its foot.
+        const double cx = left + 3 * step + 50, cy = y + 32;
+        std::string spikes = "0.8 0.15 0.1 rg ";
+        for (int i = 0; i < 72; ++i) {
+            const double a = (5.0 * i) * pi / 180, r = i % 2 == 0 ? 32 : 12;
+            spikes += path({cx + r * std::cos(a), cy + r * std::sin(a)}, i == 0 ? "m" : "l");
+        }
+        draw(spikes + "h f ");
+        label(3, y - 12, "a star of 36 spikes");
+    }
+
+    p.color(0.45, 0.45, 0.45).font("Helvetica", 8.5);
+    p.paragraph(left, 150, 500, 11,
+                "The star in the first row and the pair of circles that go the same way round would each have a hole "
+                "under the even-odd rule, which is the other of PDF's two fill rules (`mkpdf evenodd` shows both); "
+                "this page uses the non-zero rule throughout. `minipdf -e dump` lists each shape with the box it "
+                "lies in, its colour and what its outline is made of.");
+}
+
+// One small page of the two fill rules: four paths, each filled once with f
+// (non-zero) and once with f* (even-odd). Where a path goes around a place
+// twice the same way, the first rule fills it and the second leaves a hole;
+// where it goes around three times, both fill it; and a contour that runs
+// the other way round inside another is a hole by both.
+void evenOddSample(Writer& w) {
+    w.setInfo("minipdf fill rule sample", "mkpdf");
+    Page& p = w.addPage(396, 540);
+    const double pi = 3.14159265358979323846, columns[] = {190, 320}, r = 40;
+    const char* const rules[] = {"f ", "f* "};
+    auto note = [&](double y, const std::string& first, const std::string& second) {
+        p.color(0.45, 0.45, 0.45).font("Helvetica", 7.5).text(28, y + 2, first).text(28, y - 8, second);
+        p.color(0, 0, 0);
+    };
+    // The path of a row around (cx, cy), filled by each rule in its column.
+    auto row = [&](double cy, const std::string& first, const std::string& second, auto&& pathAround) {
+        note(cy, first, second);
+        for (int i = 0; i < 2; ++i) p.raw("q 0.16 0.38 0.75 rg " + pathAround(columns[i], cy) + rules[i] + "Q");
+    };
+
+    p.font("Helvetica-Bold", 16).text(28, 500, "Fill rules: f and f*");
+    p.color(0.45, 0.45, 0.45).font("Helvetica", 8.5).text(28, 486, "Each row is one path, filled by each of PDF's two rules.");
+    p.color(0, 0, 0).font("Helvetica-Bold", 9);
+    p.textCentered(columns[0], 464, "f  non-zero").textCentered(columns[1], 464, "f*  even-odd");
+
+    // A five-pointed star as one line through every second corner of a
+    // pentagon: the line goes twice around the middle.
+    row(412, "a star: one line", "that crosses itself", [&](double cx, double cy) {
+        std::string star;
+        for (int i = 0; i < 5; ++i) {
+            const double a = (90 + 144 * i) * pi / 180;
+            star += path({cx + r * std::cos(a), cy - 4 + r * std::sin(a)}, i == 0 ? "m" : "l");
+        }
+        return star + "h ";
+    });
+    row(312, "two circles,", "the same way round",
+        [&](double cx, double cy) { return circle(cx, cy, r) + circle(cx, cy, 0.5 * r); });
+    row(212, "two circles, the inner", "the other way round",
+        [&](double cx, double cy) { return circle(cx, cy, r) + circle(cx, cy, 0.5 * r, true); });
+    row(112, "three circles,", "the same way round",
+        [&](double cx, double cy) { return circle(cx, cy, r) + circle(cx, cy, 0.7 * r) + circle(cx, cy, 0.4 * r); });
+
+    p.color(0.45, 0.45, 0.45).font("Helvetica", 7.5);
+    p.paragraph(28, 50, 340, 10,
+                "Non-zero: inside is where the path winds around a point a number of times that is not 0. Even-odd: "
+                "inside is where a line from the point outwards crosses the path an odd number of times.");
+}
+
+// One page of lines drawn along paths: S and s at widths from 0 (the
+// thinnest line there is) to 8 points, paths left open and closed, corners
+// of every sharpness, outlines over fills (B, b, B*), curves, colours and
+// lines whose pen a matrix has stretched, and lines thinner than a pixel.
+// Every line has the corners and ends PDF gives a line by default, and none
+// is dashed, so a viewer that draws plain lines draws all of it.
+void linesSample(Writer& w) {
+    w.setInfo("minipdf lines sample", "mkpdf");
+    Page& p = w.addPage();
+    const double left = 54, step = 130, pi = 3.14159265358979323846;
+    auto heading = [&](double y, const std::string& title) {
+        p.color(0, 0, 0).font("Helvetica-Bold", 10).text(left, y, title);
+    };
+    // A label under the shape of a cell, far enough below for the widest line.
+    auto label = [&](int cell, double y, const std::string& text) {
+        p.color(0.45, 0.45, 0.45).font("Helvetica", 7.5).text(left + step * cell, y - 20, text);
+        p.color(0, 0, 0);
+    };
+    auto draw = [&](const std::string& operators) { p.raw("q " + operators + "Q"); };
+    auto cell = [&](int n) { return left + step * n; };
+
+    p.font("Helvetica-Bold", 19).text(left, 744, "Lines: paths drawn with S and s");
+    p.color(0.45, 0.45, 0.45).font("Helvetica", 8.5).text(
+        left, 730, "Every line has PDF's default corners and ends: pointed, and cut off square where the path ends. None is dashed.");
+    p.color(0, 0, 0);
+
+    // The same line at each width, the number beside it.
+    heading(706, "Line width: w");
+    {
+        const double widths[] = {0, 0.25, 0.5, 1, 2, 4, 8};
+        const char* const says[] = {"0 w  the thinnest line there is", "0.25 w", "0.5 w", "1 w  the width when none is set",
+                                    "2 w", "4 w", "8 w"};
+        double y = 692;
+        for (int i = 0; i < 7; ++i) {
+            y -= 5 + widths[i] / 2;
+            draw(path({widths[i]}, "w") + path({left, y}, "m") + path({left + 236, y}, "l") + "S ");
+            p.color(0.45, 0.45, 0.45).font("Helvetica", 7.5).text(left + 262, y - 2.5, says[i]);
+            y -= 5 + widths[i] / 2;
+        }
+        p.color(0, 0, 0);
+    }
+
+    heading(584, "Open and closed: S draws the path as it is, s closes it first");
+    double y = 512;
+    draw("0.35 G 3 w " + path({cell(0), y, 100, 56}, "re") + "S ");
+    label(0, y, "re S  a rectangle");
+    draw("0.8 0.15 0.1 RG 3 w " + path({cell(1), y}, "m") + path({cell(1) + 100, y}, "l") + path({cell(1) + 50, y + 56}, "l") + "S ");
+    label(1, y, "m l l S  two lines, left open");
+    draw("0.8 0.15 0.1 RG 3 w " + path({cell(2), y}, "m") + path({cell(2) + 100, y}, "l") + path({cell(2) + 50, y + 56}, "l") + "s ");
+    label(2, y, "m l l s  closed: a triangle");
+    draw("0.16 0.38 0.75 RG 6 w " + circle(cell(3) + 50, y + 28, 28) + "S ");
+    label(3, y, "four c, h, S  a circle, 6 wide");
+
+    heading(470, "Corners and ends");
+    y = 398;
+    // A zigzag: every corner drawn out to a point, both ends cut off square.
+    draw("0.1 0.5 0.2 RG 5 w " + path({cell(0), y + 4}, "m") + path({cell(0) + 25, y + 52}, "l") + path({cell(0) + 50, y + 4}, "l") +
+         path({cell(0) + 75, y + 52}, "l") + path({cell(0) + 100, y + 4}, "l") + "S ");
+    label(0, y, "pointed corners, ends cut off square");
+    {
+        // Vs of 60, 30, 15 and 8 degrees. A corner is drawn out to a point
+        // as long as the point is no longer than ten line widths, which is
+        // down to 11.5 degrees; the last one is cut off.
+        std::string vs = "0.16 0.38 0.75 RG 2 w ";
+        double x = cell(1) + 30;
+        for (double degrees : {60.0, 30.0, 15.0, 8.0}) {
+            const double half = 46 * std::tan(degrees / 2 * pi / 180);
+            vs += path({x - half, y}, "m") + path({x, y + 46}, "l") + path({x + half, y}, "l") + "S ";
+            x += 50;
+        }
+        draw(vs);
+        label(1, y, "corners of 60, 30, 15 and 8 degrees: pointed down to 11.5, then cut off");
+    }
+    {
+        const double cx = cell(3) + 50, cy = y + 24, r = 28;
+        std::string star = "0.8 0.15 0.1 RG 2.5 w ";
+        for (int i = 0; i < 10; ++i) {
+            const double a = (90 + 36 * i) * pi / 180, reach = i % 2 == 0 ? r : 0.42 * r;
+            star += path({cx + reach * std::cos(a), cy + reach * std::sin(a)}, i == 0 ? "m" : "l");
+        }
+        draw(star + "s ");
+        label(3, y, "a star, closed with s");
+    }
+
+    heading(356, "A fill and its outline: B, b and B*");
+    y = 284;
+    draw("0.98 0.85 0.3 rg 0.35 G 3 w " + path({cell(0), y, 100, 56}, "re") + "B ");
+    label(0, y, "re B  filled, then outlined");
+    draw("0.98 0.85 0.3 rg 0.8 0.15 0.1 RG 3 w " + path({cell(1), y}, "m") + path({cell(1) + 100, y}, "l") +
+         path({cell(1) + 50, y + 56}, "l") + "b ");
+    label(1, y, "m l l b  closed, filled, outlined");
+    {
+        // The star that is one line: the even-odd rule leaves its middle
+        // open, and the line runs through it.
+        const double cx = cell(2) + 50, cy = y + 24, r = 34;
+        std::string star = "0.78 0.86 0.97 rg 0.16 0.38 0.75 RG 1.5 w ";
+        for (int i = 0; i < 5; ++i) {
+            const double a = (90 + 144 * i) * pi / 180;
+            star += path({cx + r * std::cos(a), cy + r * std::sin(a)}, i == 0 ? "m" : "l");
+        }
+        draw(star + "h B* ");
+        label(2, y, "B*  filled by the even-odd rule");
+    }
+    // Half of a line lies inside the shape it outlines.
+    draw("0.1 0.5 0.2 rg 0.75 0.9 0.78 RG 14 w " + path({cell(3) + 10, y + 6, 80, 44}, "re") + "B ");
+    label(3, y, "a 14 point line: half of it inside");
+
+    heading(242, "Curves, colours and lines through cm");
+    y = 170;
+    {
+        // A wave of four curves.
+        std::string wave = "0.55 0.3 0.7 RG 2 w " + path({cell(0), y + 28}, "m");
+        for (int i = 0; i < 4; ++i) {
+            const double x = cell(0) + 25 * i, up = i % 2 == 0 ? 1 : -1;
+            wave += path({x + 8, y + 28 + up * 30, x + 17, y + 28 + up * 30, x + 25, y + 28}, "c");
+        }
+        draw(wave + "S ");
+        label(0, y, "four c, S  a wave");
+    }
+    // Grey, RGB and CMYK; each line crosses the ones before.
+    draw("6 w 0.6 G " + path({cell(1), y + 8}, "m") + path({cell(1) + 100, y + 48}, "l") + "S 0.95 0.6 0.1 RG " +
+         path({cell(1), y + 48}, "m") + path({cell(1) + 100, y + 8}, "l") + "S 0.9 0.1 0 0 K " + path({cell(1) + 50, y}, "m") +
+         path({cell(1) + 50, y + 56}, "l") + "S ");
+    label(1, y, "G, RG and K, each over the last");
+    {
+        // A fan of lines, each through its own matrix, wider and wider.
+        std::string fan;
+        for (int i = 0; i < 12; ++i) {
+            const double a = (15.0 * i) * pi / 180, shade = i / 11.0;
+            fan += "q " + path({std::cos(a), std::sin(a), -std::sin(a), std::cos(a), cell(2) + 50, y}, "cm") +
+                   path({0.9 - 0.75 * shade, 0.25 + 0.3 * shade, 0.2 + 0.6 * shade}, "RG") + path({0.5 + 0.5 * i}, "w") +
+                   path({14, 0}, "m") + path({50, 0}, "l") + "S Q ";
+        }
+        draw(fan);
+        label(2, y, "q cm w m l S Q: 0.5 to 6 wide");
+    }
+    // A matrix that widens: the pen is widened with the circle, so the line
+    // is 8 wide at the sides and 2.4 at the top.
+    draw("0.16 0.38 0.75 RG " + path({2, 0, 0, 0.6, cell(3) + 50, y + 28}, "cm") + "4 w " + circle(0, 0, 22) + "S ");
+    label(3, y, "a circle and its pen, widened by cm");
+
+    heading(128, "Fine lines");
+    y = 64;
+    {
+        // Lines of width 0 at every angle.
+        std::string rays = "0 w ";
+        for (int i = 0; i < 24; ++i) {
+            const double a = (7.5 * i) * pi / 180;
+            rays += path({cell(0) + 50 + 8 * std::cos(a), y + 2 + 8 * std::sin(a)}, "m") +
+                    path({cell(0) + 50 + 48 * std::cos(a), y + 2 + 48 * std::sin(a)}, "l");
+        }
+        draw(rays + "S ");
+        label(0, y, "0 w at 24 angles");
+    }
+    {
+        std::string thin;
+        double x = cell(1) + 3.3;
+        for (double width : {0.1, 0.2, 0.3, 0.5, 0.75, 1.0}) {
+            thin += path({width}, "w") + path({x, y}, "m") + path({x + 6.7, y + 50}, "l") + "S ";
+            x += 15.37;
+        }
+        draw(thin);
+        label(1, y, "0.1, 0.2, 0.3, 0.5, 0.75 and 1 wide");
+    }
+    {
+        // A grid of quarter-point lines, all one path.
+        std::string grid = "0.25 w ";
+        for (int i = 0; i <= 10; ++i) {
+            grid += path({cell(2) + 10.3 * i, y}, "m") + path({cell(2) + 10.3 * i, y + 50}, "l");
+            if (i <= 5) grid += path({cell(2), y + 10 * i}, "m") + path({cell(2) + 103, y + 10 * i}, "l");
+        }
+        draw(grid + "S ");
+        label(2, y, "a grid of quarter-point lines");
+    }
+    {
+        std::string rings = "0.16 0.38 0.75 RG 0.3 w ";
+        for (int i = 1; i <= 6; ++i) rings += circle(cell(3) + 50, y + 25, 4.1 * i);
+        draw(rings + "S ");
+        label(3, y, "circles outlined 0.3 wide");
+    }
+}
+
+// One small page of the three kinds of corner a line can have: each row is
+// one path, drawn with a miter join (0 j, the default), a round join (1 j)
+// and a bevel join (2 j). Open and closed paths, wide and thin lines, a
+// corner too sharp for a miter, a curve, which has no corners to show, and
+// a line through a matrix that widens the pen. The ends are PDF's default,
+// cut off square, and nothing is dashed.
+void joinsSample(Writer& w) {
+    w.setInfo("minipdf line join sample", "mkpdf");
+    Page& p = w.addPage(396, 648);
+    const double pi = 3.14159265358979323846, columns[] = {184, 266, 348};
+    auto note = [&](double y, const std::string& first, const std::string& second) {
+        p.color(0.45, 0.45, 0.45).font("Helvetica", 7.5).text(28, y + 2, first).text(28, y - 8, second);
+        p.color(0, 0, 0);
+    };
+    // The path of a row around (cx, cy), with each kind of corner in its
+    // column. `before` sets the colours and the width.
+    auto row = [&](double cy, const std::string& first, const std::string& second, const std::string& before, auto&& pathAround) {
+        note(cy, first, second);
+        for (int i = 0; i < 3; ++i) p.raw("q " + before + num(i) + " j " + pathAround(columns[i], cy) + "Q");
+    };
+    const std::string blue = "0.16 0.38 0.75 RG ";
+
+    p.font("Helvetica-Bold", 16).text(28, 612, "Line joins: j");
+    p.color(0.45, 0.45, 0.45).font("Helvetica", 8.5).text(28, 598, "Each row is one path, drawn with each of PDF's three kinds of corner.");
+    p.color(0, 0, 0).font("Helvetica-Bold", 9);
+    p.textCentered(columns[0], 574, "0 j  miter").textCentered(columns[1], 574, "1 j  round").textCentered(columns[2], 574, "2 j  bevel");
+
+    row(532, "a right angle,", "14 wide, left open", blue + "14 w ", [&](double cx, double cy) {
+        return path({cx - 26, cy - 14}, "m") + path({cx, cy + 12}, "l") + path({cx + 26, cy - 14}, "l") + "S ";
+    });
+    row(470, "a corner of 40 degrees,", "8 wide", blue + "8 w ", [&](double cx, double cy) {
+        const double half = 34 * std::tan(20 * pi / 180);
+        return path({cx - half, cy - 20}, "m") + path({cx, cy + 14}, "l") + path({cx + half, cy - 20}, "l") + "S ";
+    });
+    row(408, "a triangle closed with s:", "the start is a corner too", "0.8 0.15 0.1 RG 10 w ", [&](double cx, double cy) {
+        return path({cx - 24, cy - 14}, "m") + path({cx + 24, cy - 14}, "l") + path({cx, cy + 16}, "l") + "s ";
+    });
+    row(346, "a rectangle, re B:", "filled, then outlined", "0.98 0.85 0.3 rg 0.35 G 10 w ",
+        [&](double cx, double cy) { return path({cx - 24, cy - 15, 48, 30}, "re") + "B "; });
+    row(284, "a zigzag, 3 wide", "", "0.1 0.5 0.2 RG 3 w ", [&](double cx, double cy) {
+        std::string zigzag;
+        for (int i = 0; i < 5; ++i) zigzag += path({cx - 28 + 14 * i, cy + (i % 2 == 0 ? -12 : 12)}, i == 0 ? "m" : "l");
+        return zigzag + "S ";
+    });
+    // The point of a miter here would be 1 / sin(5 degrees) = 11.5 line
+    // widths long, over the limit of ten, so it becomes a bevel.
+    row(222, "10 degrees, 3 wide: too", "sharp for a miter, cut off", blue + "3 w ", [&](double cx, double cy) {
+        const double half = 40 * std::tan(5 * pi / 180);
+        return path({cx - half, cy - 20}, "m") + path({cx, cy + 20}, "l") + path({cx + half, cy - 20}, "l") + "S ";
+    });
+    row(154, "a curve, 8 wide: no", "corners, so all the same", "0.8 0.15 0.1 RG 8 w ", [&](double cx, double cy) {
+        return path({cx - 28, cy - 10}, "m") + path({cx - 8, cy + 22, cx + 8, cy - 22, cx + 28, cy + 10}, "c") + "S ";
+    });
+    // The pen is round in the units of the matrix, so on the page it is
+    // twice as wide as it is high, and so is the round corner.
+    row(94, "through 2 0 0 1 cm:", "the pen is twice as wide", "0.1 0.5 0.2 RG ", [&](double cx, double cy) {
+        return path({2, 0, 0, 1, cx, cy}, "cm") + "8 w " + path({-10, -12}, "m") + path({0, 10}, "l") + path({10, -12}, "l") + "S ";
+    });
+
+    p.color(0.45, 0.45, 0.45).font("Helvetica", 7.5);
+    p.paragraph(28, 50, 340, 10,
+                "Miter: the outer edges run on until they meet, unless that point would be longer than ten line widths. "
+                "Round: an arc around the corner, as wide as the line. Bevel: cut off straight across.");
+}
+
 // The object that holds a page's content, in a file from the writer.
 int contentObject(const std::string& pdf, int pageIndex) {
     auto doc = minipdf::pdf::Document::fromBytes(pdf);
@@ -1889,6 +2403,14 @@ int main(int argc, char** argv) {
             cmapSample(w);
         } else if (kind == "sizes" && args.size() == 2) {
             sizesSample(w);
+        } else if (kind == "shapes" && args.size() == 2) {
+            shapesSample(w);
+        } else if (kind == "evenodd" && args.size() == 2) {
+            evenOddSample(w);
+        } else if (kind == "lines" && args.size() == 2) {
+            linesSample(w);
+        } else if (kind == "joins" && args.size() == 2) {
+            joinsSample(w);
         } else if (kind == "truetype" && args.size() == 2) {
             trueTypeSample(w);
         } else if (kind == "book" && args.size() == 3) {

@@ -210,7 +210,7 @@ TEST(content_fonts_that_cannot_be_placed_are_left_out) {
 TEST(content_counts_what_is_not_drawn) {
     PageContent c = contentOf("0 0 10 10 re f 0 0 m 5 5 l S 1 1 5 5 re W n /Im1 Do "
                               "BI /W 2 /H 1 /BPC 8 /CS /G ID \x01(\xff EI BT /F1 10 Tf 0 0 Td (after) Tj ET");
-    CHECK_EQ(c.notDrawn.at("filled or stroked shapes"), 2);
+    CHECK_EQ(c.list.shapes.size(), size_t(2));   // the square is filled and the line drawn
     CHECK_EQ(c.notDrawn.at("clipping paths"), 1);
     CHECK_EQ(c.notDrawn.at("inline images"), 1);
     CHECK_EQ(c.notDrawn.at("other XObjects"), 1);

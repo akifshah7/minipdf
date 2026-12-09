@@ -18,6 +18,17 @@ const size_t kMaxStateDepth = 256;
 const size_t kMaxWarnings = 20;
 // Each clipping shape costs a mask the size of the page when it is drawn.
 const size_t kMaxTextClips = 64;
+// How far from the origin a point of a path may lie, in page units: far
+// beyond any page, and near enough that every zoom leaves it a number.
+const double kMaxPathCoordinate = 1e9;
+
+// Kinds of content that are read but not drawn yet, as `dump` names them.
+const char* const kPatterned = "shapes filled with a pattern";
+const char* const kPatternedLines = "lines drawn with a pattern";
+// And what is drawn, but not as the file asks.
+const char* const kDashed = "dashes of lines (the lines are drawn solid)";
+const char* const kEnds = "round or square ends of lines (the ends are cut off where the path ends)";
+const char* const kLimit = "limits for pointed corners other than ten line widths (ten is kept)";
 
 // Operators are at most three characters; packing them into an integer lets
 // the interpreter switch on them.
@@ -45,7 +56,15 @@ uint8_t toByte(double v) {
 struct State {
     Matrix ctm;
     Color fill, stroke;
+    // The fill colour is a pattern, which is not a colour that can be
+    // painted with yet: `fill` is then still the colour before it.
+    bool fillIsPattern = false, strokeIsPattern = false;
     double lineWidth = 1;
+    LineJoin join = LineJoin::Miter;
+    // Asked for by J, M and d, which are read but not followed yet: ends
+    // other than the default ones (cut off where the line ends), another
+    // limit for pointed corners than ten line widths, and dashes.
+    bool otherEnds = false, otherLimit = false, dashed = false;
     int clip = -1;  // an entry of DisplayList::clips
     std::shared_ptr<const Font> font;
     std::string fontName;
@@ -121,6 +140,7 @@ private:
 
     void execute(std::string_view name) {
         double v[6];
+        Point p[4];
         switch (pack(name)) {
             // Graphics state.
             case op("q"):
@@ -142,33 +162,64 @@ private:
             // Fill colour, and the stroke colour and line width that outlined
             // text is drawn with.
             case op("g"):
-                if (numbers(v, 1, name)) s_.fill = {toByte(v[0]), toByte(v[0]), toByte(v[0])};
+                if (numbers(v, 1, name)) setFill({toByte(v[0]), toByte(v[0]), toByte(v[0])});
                 break;
             case op("rg"):
-                if (numbers(v, 3, name)) s_.fill = {toByte(v[0]), toByte(v[1]), toByte(v[2])};
+                if (numbers(v, 3, name)) setFill({toByte(v[0]), toByte(v[1]), toByte(v[2])});
                 break;
             case op("k"):
-                if (numbers(v, 4, name)) s_.fill = cmyk(v);
+                if (numbers(v, 4, name)) setFill(cmyk(v));
                 break;
             case op("sc"): case op("scn"):
+                s_.fillIsPattern = !operands_.empty() && operands_.back().type == Tok::Name;
                 setFromComponents(s_.fill);
                 break;
+            case op("cs"):
+                // In the Pattern colour space nothing is painted until a pattern is named.
+                s_.fillIsPattern = !operands_.empty() && operands_.back().type == Tok::Name &&
+                                   Lexer::nameOf(operands_.back()) == "Pattern";
+                break;
             case op("G"):
-                if (numbers(v, 1, name)) s_.stroke = {toByte(v[0]), toByte(v[0]), toByte(v[0])};
+                if (numbers(v, 1, name)) setStroke({toByte(v[0]), toByte(v[0]), toByte(v[0])});
                 break;
             case op("RG"):
-                if (numbers(v, 3, name)) s_.stroke = {toByte(v[0]), toByte(v[1]), toByte(v[2])};
+                if (numbers(v, 3, name)) setStroke({toByte(v[0]), toByte(v[1]), toByte(v[2])});
                 break;
             case op("K"):
-                if (numbers(v, 4, name)) s_.stroke = cmyk(v);
+                if (numbers(v, 4, name)) setStroke(cmyk(v));
                 break;
             case op("SC"): case op("SCN"):
+                s_.strokeIsPattern = !operands_.empty() && operands_.back().type == Tok::Name;
                 setFromComponents(s_.stroke);
                 break;
+            case op("CS"):
+                s_.strokeIsPattern = !operands_.empty() && operands_.back().type == Tok::Name &&
+                                     Lexer::nameOf(operands_.back()) == "Pattern";
+                break;
+
+            // The line that S draws and text is outlined with: its width,
+            // and whether the file asks for more than is drawn yet.
             case op("w"):
                 if (numbers(v, 1, name) && v[0] >= 0) s_.lineWidth = v[0];
                 break;
-            case op("cs"): case op("CS"):
+            case op("J"):
+                if (numbers(v, 1, name)) s_.otherEnds = v[0] != 0;
+                break;
+            case op("j"):
+                if (numbers(v, 1, name)) {
+                    if (v[0] == 0 || v[0] == 1 || v[0] == 2) s_.join = static_cast<LineJoin>(static_cast<int>(v[0]));
+                    else warn("operator j asks for a kind of corner other than 0, 1 or 2; skipped");
+                }
+                break;
+            case op("M"):
+                if (numbers(v, 1, name)) s_.otherLimit = v[0] != 10;
+                break;
+            case op("d"):
+                // [lengths] phase: dashed when any length is more than nothing.
+                s_.dashed = false;
+                for (size_t i = 0; i + 1 < operands_.size(); ++i) {
+                    s_.dashed = s_.dashed || (operands_[i].isNumber() && operands_[i].r > 0);
+                }
                 break;
 
             // Text state.
@@ -237,11 +288,75 @@ private:
                 showOperands(name);
                 break;
 
-            // Content that is read but not drawn yet, counted for the report.
-            case op("S"): case op("s"): case op("f"): case op("F"): case op("f*"): case op("B"): case op("B*"):
-            case op("b"): case op("b*"):
-                ++out_.notDrawn["filled or stroked shapes"];
+            // Path building. A point goes through the matrix in force when
+            // it is given, so the path is kept in page units.
+            case op("m"):
+                if (numbers(v, 2, name) && pathPoints(p, v, 1, name)) moveTo(p[0]);
                 break;
+            case op("l"):
+                if (numbers(v, 2, name) && pathPoints(p, v, 1, name) && continuePath(name)) lineTo(p[0]);
+                break;
+            case op("c"):
+                if (numbers(v, 6, name) && pathPoints(p, v, 3, name) && continuePath(name)) curveTo(p[0], p[1], p[2]);
+                break;
+            case op("v"):
+                // The curve's first control point is the point it starts from.
+                if (numbers(v, 4, name) && pathPoints(p, v, 2, name) && continuePath(name)) curveTo(current_, p[0], p[1]);
+                break;
+            case op("y"):
+                // Its second control point is the point it ends at.
+                if (numbers(v, 4, name) && pathPoints(p, v, 2, name) && continuePath(name)) curveTo(p[0], p[1], p[1]);
+                break;
+            case op("h"):
+                closeSubpath();
+                break;
+            case op("re"):
+                // x y width height: four corners and a close.
+                if (numbers(v, 4, name)) {
+                    const double corners[8] = {v[0], v[1], v[0] + v[2], v[1], v[0] + v[2], v[1] + v[3], v[0], v[1] + v[3]};
+                    if (!pathPoints(p, corners, 4, name)) break;
+                    moveTo(p[0]);
+                    for (int i = 1; i < 4; ++i) lineTo(p[i]);
+                    closeSubpath();
+                }
+                break;
+
+            // Path painting: a fill, by the non-zero rule or with a star by
+            // the even-odd rule; a line along the path; or the fill and
+            // then the line over it. The small letters close the path first.
+            case op("f"): case op("F"):
+                fillPath(false);
+                endPath();
+                break;
+            case op("f*"):
+                fillPath(true);
+                endPath();
+                break;
+            case op("S"):
+                strokePath();
+                endPath();
+                break;
+            case op("s"):
+                closeSubpath();
+                strokePath();
+                endPath();
+                break;
+            case op("B"): case op("B*"):
+                fillPath(name == "B*");
+                strokePath();
+                endPath();
+                break;
+            case op("b"): case op("b*"):
+                closeSubpath();
+                fillPath(name == "b*");
+                strokePath();
+                endPath();
+                break;
+            case op("n"):
+                endPath();
+                break;
+
+            // Content that is read but not drawn yet, counted for the report.
             case op("W"): case op("W*"):
                 ++out_.notDrawn["clipping paths"];
                 break;
@@ -252,10 +367,8 @@ private:
                 countXObject();
                 break;
 
-            // Path building, line style, marked content and the like: nothing
-            // to do until shapes are drawn.
-            case op("m"): case op("l"): case op("c"): case op("v"): case op("y"): case op("h"): case op("re"):
-            case op("n"): case op("J"): case op("j"): case op("M"): case op("d"): case op("ri"):
+            // Marked content and the like: nothing to do.
+            case op("ri"):
             case op("i"): case op("gs"): case op("BMC"): case op("BDC"): case op("EMC"): case op("MP"):
             case op("DP"): case op("BX"): case op("EX"): case op("d0"): case op("d1"):
                 break;
@@ -264,6 +377,16 @@ private:
                 warn("unknown operator \"" + std::string(name.substr(0, 16)) + "\"; skipped");
                 break;
         }
+    }
+
+    void setFill(Color color) {
+        s_.fill = color;
+        s_.fillIsPattern = false;
+    }
+
+    void setStroke(Color color) {
+        s_.stroke = color;
+        s_.strokeIsPattern = false;
     }
 
     static Color cmyk(const double* v) {
@@ -285,6 +408,122 @@ private:
         if (n == 1) color = {toByte(v[0]), toByte(v[0]), toByte(v[0])};
         else if (n == 3) color = {toByte(v[0]), toByte(v[1]), toByte(v[2])};
         else if (n == 4) color = cmyk(v);
+    }
+
+    // `n` points of a path from the numbers that give them, in page units.
+    // A point too far out to be a place on any page is refused, and the
+    // operator with it, so that a path never holds a point that is not a
+    // number.
+    bool pathPoints(Point* p, const double* v, size_t n, std::string_view name) {
+        for (size_t i = 0; i < n; ++i) {
+            p[i] = s_.ctm.apply({v[2 * i], v[2 * i + 1]});
+            if (!(std::fabs(p[i].x) <= kMaxPathCoordinate && std::fabs(p[i].y) <= kMaxPathCoordinate)) {
+                warn("operator " + std::string(name) + " gives a point too far away to be on a page; skipped");
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Whether there is a point for a line or curve to start from. After a
+    // subpath is closed, the next one starts where that one did.
+    bool continuePath(std::string_view name) {
+        if (!hasCurrent_) {
+            warn("operator " + std::string(name) + " has no point to start from (the path has no m or re before it); skipped");
+            return false;
+        }
+        if (subpathClosed_) moveTo(current_);
+        return true;
+    }
+
+    void moveTo(Point p) {
+        // A point that nothing was drawn from adds nothing to the path.
+        if (!path_.ops.empty() && path_.ops.back() == font::Outline::Op::Move) {
+            path_.points.back() = p;
+        } else {
+            path_.moveTo(p);
+        }
+        subpathStart_ = current_ = p;
+        hasCurrent_ = true;
+        subpathClosed_ = false;
+    }
+
+    void lineTo(Point p) {
+        path_.lineTo(p);
+        current_ = p;
+    }
+
+    void curveTo(Point control1, Point control2, Point end) {
+        path_.cubicTo(control1, control2, end);
+        current_ = end;
+    }
+
+    void closeSubpath() {
+        if (!hasCurrent_ || subpathClosed_) return;
+        path_.close();
+        current_ = subpathStart_;
+        subpathClosed_ = true;
+    }
+
+    // Whether the path has anything but points in it.
+    bool pathHasPieces() const {
+        using Op = font::Outline::Op;
+        for (const Op o : path_.ops) {
+            if (o == Op::Line || o == Op::Cubic) return true;
+        }
+        return false;
+    }
+
+    // The path so far becomes a line of the page, in the stroke colour and
+    // at the line width. The pen is as the matrix makes it now, which need
+    // not be what it was when the points were given.
+    void strokePath() {
+        if (!pathHasPieces()) return;
+        if (s_.strokeIsPattern) {
+            ++out_.notDrawn[kPatternedLines];
+            return;
+        }
+        if (s_.dashed) ++out_.notDrawn[kDashed];
+        if (s_.otherEnds) ++out_.notDrawn[kEnds];
+        // Only pointed corners have a limit.
+        if (s_.otherLimit && s_.join == LineJoin::Miter) ++out_.notDrawn[kLimit];
+        Shape shape;
+        shape.path = path_;
+        shape.color = s_.stroke;
+        shape.stroked = true;
+        shape.lineWidth = s_.lineWidth;
+        shape.join = s_.join;
+        shape.a = s_.ctm.a;
+        shape.b = s_.ctm.b;
+        shape.c = s_.ctm.c;
+        shape.d = s_.ctm.d;
+        shape.clip = s_.clip;
+        out_.list.order.push_back({DisplayList::Item::Shape, static_cast<uint32_t>(out_.list.shapes.size())});
+        out_.list.shapes.push_back(std::move(shape));
+    }
+
+    // The path so far becomes a shape of the page, in the fill colour.
+    void fillPath(bool evenOdd) {
+        if (!pathHasPieces()) return;
+        if (s_.fillIsPattern) {
+            ++out_.notDrawn[kPatterned];
+            return;
+        }
+        Shape shape;
+        shape.path = path_;
+        shape.color = s_.fill;
+        shape.evenOdd = evenOdd;
+        shape.clip = s_.clip;
+        out_.list.order.push_back({DisplayList::Item::Shape, static_cast<uint32_t>(out_.list.shapes.size())});
+        out_.list.shapes.push_back(std::move(shape));
+    }
+
+    // Every painting operator, and n, leaves no path behind.
+    void endPath() {
+        path_.ops.clear();
+        path_.points.clear();
+        hasCurrent_ = false;
+        subpathClosed_ = false;
     }
 
     // At ET the glyphs shown in the clipping render modes since BT become
@@ -396,6 +635,7 @@ private:
         }
         if (run.glyphs.empty()) return;
         if (run.renderMode >= 4) clipRuns_.push_back(run);
+        out_.list.order.push_back({DisplayList::Item::Run, static_cast<uint32_t>(out_.list.runs.size())});
         out_.list.runs.push_back(std::move(run));
     }
 
@@ -531,6 +771,12 @@ private:
     size_t unbalanced_ = 0;  // q operators beyond the depth limit
     State s_;
     Matrix tm_, tlm_;
+    // The path being built, in page units. It is not part of the state
+    // that q saves.
+    font::Outline path_;
+    Point subpathStart_, current_;
+    bool hasCurrent_ = false;
+    bool subpathClosed_ = false;  // by h or re: what follows starts a new one
     std::vector<TextRun> clipRuns_;  // shown in a clipping mode since BT
     bool warnedClips_ = false;
     std::string scratch_;
@@ -575,7 +821,7 @@ PageContent interpretPage(Document& doc, int pageIndex) {
     // the counts say what it was.
     bool understood = !out.notDrawn.empty();
     for (const auto& [name, font] : out.fonts) understood = understood || (font && !font->supported);
-    if (out.list.runs.empty() && !out.warnings.empty() && !understood) {
+    if (out.list.order.empty() && !out.warnings.empty() && !understood) {
         out.error = out.damage.empty() ? "nothing in its content could be read (" + out.warnings.front() + ")"
                                        : "nothing in its content could be read: " + out.damage;
     }

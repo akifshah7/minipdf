@@ -20,8 +20,9 @@ at once and turns pages faster than a key repeats.
    and text state. It reads tokens straight from the lexer, without building objects.
 4. **Display list** (`DisplayList` in `content.h`): what the page draws, in page coordinates and
    independent of zoom. One list serves drawing at any size, text extraction and, later, search
-   and selection. It holds text runs now, and the shapes that text in the clipping render modes
-   clips later runs to; shapes and images will be added as further item kinds in paint order.
+   and selection. It holds text runs, filled shapes and lines, with the order they are painted in, and
+   the shapes that text in the clipping render modes clips what follows to; images will be
+   added as a further item kind in that order.
 5. **Renderer** (`src/render`): draws a display list onto a `Pixmap` through a page-to-pixel
    matrix that carries zoom, page rotation and the crop box.
 6. **Viewer** (`src/view/viewer`): the current document, page and window size, and the picture
@@ -36,7 +37,7 @@ at once and turns pages faster than a key repeats.
 | --- | --- |
 | `src/base` | file mapping, Flate decompression, points and matrices, UTF-8 |
 | `src/pdf` | lexer, parser, objects, document, repair, filters, encodings, CMaps and ToUnicode maps, fonts, content interpreter, text extraction |
-| `src/font` | the built-in font, the glyph list (glyph name to character) and the metrics of the 14 standard fonts; the reader of TrueType font programs (`truetype`) and the outlines it gives (`outline`); the `*_data.inc` files are made by `scripts/make_font_tables.py` |
+| `src/font` | the built-in font, the glyph list (glyph name to character) and the metrics of the 14 standard fonts; the reader of TrueType font programs (`truetype`) and the outlines it gives (`outline`), which is also how a page's paths are kept; the `*_data.inc` files are made by `scripts/make_font_tables.py` |
 | `src/render` | rasterizer, pixmap (and PNG/PPM output), outlines made into polygons (`flatten`), lines made into shapes (`stroke`), glyph cache, page renderer |
 | `src/view` | viewer state, page fitting, caches |
 | `src/app` | `main`, the SDL window, the script mode and its reports |
@@ -147,14 +148,14 @@ A page the page tree lists but whose object cannot be read keeps its place, so t
 keep their numbers. A file in which no listed page can be read does not open. A page fails when
 its content is missing, or when its content had problems and nothing in it could be drawn; a page
 that draws something is shown, with its problems as warnings in `dump`. Content that is
-understood but not drawn yet (shapes, images) is not a failure: such a page still comes up
-empty, and `dump` says what was left out.
+understood but not drawn yet (images, shadings) is not a failure: a page of nothing
+else still comes up empty, and `dump` says what was left out.
 
 In script mode, `dump`, `text`, `save` and `timing` fail on a page that cannot be shown: the
 script stops there with the reason on standard error and exit status 1. Turning to the page and
 `screenshot` do not fail, because the window has something true to show.
 
-**Rasterizer** (`render/raster`). One scanline rasterizer serves glyphs now and all shapes later.
+**Rasterizer** (`render/raster`). One scanline rasterizer serves glyphs and shapes.
 Each pixel row is cut into thin bands, at every eighth of its height and wherever an edge of the
 shape starts or ends, so that inside a band every edge is one straight line from top to bottom.
 On the middle line of each band the edge crossings are sorted and walked with a real winding
@@ -163,8 +164,8 @@ band's height. Between two straight edges the middle line times the height is th
 pixel's coverage is exact down the row as well as along it: a level edge, such as the top of a
 bar half a pixel thick, counts for exactly the part of the pixel it cuts off, wherever it lies.
 The winding number gives both PDF fill rules and makes overlapping shapes fill as their union,
-which the stroked font, the overlapping contours of a font program's glyphs and, later, stroked
-paths rely on. Two things are still approximate: where two edges cross inside a band (the
+which the stroked font, the overlapping contours of a font program's glyphs and the lines
+drawn along paths rely on. Two things are still approximate: where two edges cross inside a band (the
 pieces of a stroked line do) the area is out by part of a band at most an eighth of a pixel
 high, and a row with more than 64 edge ends in it, detail far below a pixel, is cut into the
 eighths alone. The bands at edge ends cost time, since each is a walk over the row's edges: the
@@ -195,14 +196,14 @@ along a line, the outline needs no stroker: it is what the shape drawn with a pe
 width thicker covers and the shape drawn with a pen as much thinner does not, so two cached
 glyphs and a subtraction give it, exactly, at any size. A font program's glyph has no pen: its
 outline is drawn as a line (`render/stroke`), half inside the shape and half outside, with the
-corners drawn out to a point up to the usual limit of ten line widths; the content
-interpreter does not read `j`, `M`, `J` or `d` yet, so the outline is always joined that way
-and never dashed. A line wider than the type is tall is drawn at that width, so that a
+corners drawn out to a point up to the usual limit of ten line widths; `j` is followed for
+lines along paths only, and `M`, `J` and `d` not at all yet, so the outline of text is always
+joined that way and never dashed. A line wider than the type is tall is drawn at that width, so that a
 file cannot ask for a glyph bitmap of any size. Modes 4 to 7 add the glyphs to a shape that
 takes effect at `ET` and lasts until `Q`: later runs carry the number of their shape, and the
 renderer makes each shape's mask (a byte a pixel, within its parent's mask) when the first run
-needs it and frees it after the last. A page keeps at most 64 such shapes. Only text can be
-clipped so far, since only text is drawn. Changing from a clipping mode back to a plain one
+needs it and frees it after the last. A page keeps at most 64 such shapes. Filled paths are
+clipped by them as text is. Changing from a clipping mode back to a plain one
 inside a text object is not allowed in PDF; minipdf then simply paints, where Ghostscript paints
 nothing.
 
@@ -436,6 +437,110 @@ real glyphs do, fill once. What is decided here:
 - A font dictionary written straight into a page's resources, not as an object of its own, is
   loaded again for every page, and its program is then another program to the glyph cache.
 
+**Filled paths** (`pdf/content`, `render/flatten`, `render/renderer`). The operators `m l c v y
+h re` build a path, and it is filled with the fill colour by one of PDF's two rules: `f` or
+`F` by the non-zero winding rule, `f*` by the even-odd rule.
+A filled path is an item of the display list: an `Outline` like a glyph's, in page units, with
+cubic curves, a colour, its rule and the text clip in force. The renderer maps it to pixels,
+cuts its curves into straight pieces (`flatten`), and gives each subpath to the rasterizer as
+a closed polygon, so one sweep with a real winding number fills it. By the non-zero rule a
+contour that runs the other way round inside another is a hole, one that runs the same way is
+not, and a line that crosses itself fills what it winds around. By the even-odd rule the
+sweep asks whether the winding number is odd, so the way a contour runs does not matter: a
+contour inside another is a hole, a third inside that is filled again, and the middle of a
+star drawn as one line, which the line goes around twice, is left open. What is decided here:
+
+- *Points are put through the matrix when they are given.* A point of a path is in the
+  coordinates that `cm` has set up at that moment, as PDF has it, so the path is kept in page
+  units and nothing of the matrix is needed later. `v` and `y` become ordinary cubic curves,
+  with the control point they leave out filled in; `re` becomes four corners and a close.
+- *Subpaths.* A fill closes every subpath, so an open one is kept as it is and closed by the
+  rasterizer. After `h` or `re`, a line or curve with no `m` before it starts a new subpath
+  where the closed one started. An `m` that nothing is drawn from adds nothing. The path is
+  not part of what `q` saves, and every painting operator, and `n`, ends it.
+- *Curves.* A cubic curve is cut into pieces of equal parameter, as many as keep them within
+  a twentieth of a pixel of the curve, as for the quadratic curves of glyphs: n pieces are
+  nowhere further from it than 3/4 of the larger of |start - 2 c1 + c2| and |c1 - 2 c2 + end|,
+  over n². A curve gets 128 pieces at most, which is enough for a quarter of a circle 3000
+  pixels across.
+- *Paint order.* The display list keeps its runs and its shapes in lists of their own, since
+  text extraction wants the runs alone, and a third list says in which order they are
+  painted. A shape painted after text covers it.
+- *Shapes of any size.* The rasterizer takes no point further out than ten million pixels and
+  would drop an edge that has one, which would leave the shape open. A polygon that reaches
+  beyond a million pixels is therefore cut down to that square first (against each side in
+  turn, with the cut-off part replaced by pieces along the side, which leaves the winding
+  number of every point inside as it was, and with it what either rule makes of the point),
+  so a rectangle of any size around the page still covers the page. A point more than 10⁹ points from the origin, or one that is no number at
+  all after a damaged `cm`, is refused when the path is built: the operator is skipped with a
+  warning, like one with too few operands.
+- *What is not drawn yet.* Clipping paths (`W`, `W*`). A shape whose fill colour is a pattern
+  (`/P1 scn`) is left out, not drawn in the colour that was set before. `dump` counts each
+  kind under `not drawn`, and lists every shape that is drawn with the box around its points,
+  its colour, what its path is made of, and `(even-odd)` where that is its rule.
+- *Edges that meet.* Each shape is painted by the share of each pixel it covers. Where two
+  shapes meet along an edge that falls inside a row or column of pixels, each covers part of
+  those pixels and the paper shows through a little: a faint seam, as in most viewers that
+  smooth edges this way. One path made of both pieces has no seam, since one sweep fills it.
+
+**Lines along paths** (`pdf/content`, `render/stroke`, `render/renderer`). `S` draws a line
+along the path in the stroke colour, `s` closes the path first, and `B`, `b`, `B*` and `b*`
+fill the path and then draw the line over the fill. A line is a `Shape` of the display list
+like a fill, with the same path, marked as a line, with its width and the matrix that was in
+force when it was drawn. The renderer makes it into polygons (`strokeLine`, which also draws
+the outlines of glyphs; the built-in font has its round pen next to it): a rectangle for each
+straight piece and what
+fills the gap on the outside of each corner, all wound one way, so that the rasterizer's
+winding number fills their union once, also where a line crosses or runs back over itself.
+What is decided here:
+
+- *The pen is round in the units of the content.* PDF draws a line with a pen that is a
+  circle, one line width across, in the coordinates of the moment of `S`. Where `cm` has
+  stretched them one way more than the other, the pen is an ellipse on the page: a circle
+  drawn through such a matrix has a thicker line at its sides than above and below. So the
+  path, which is kept in page units, is taken to a space in which the pen is a circle again
+  (the content's units, scaled evenly to the size of pixels so that the stroker's tolerances
+  keep their meaning), the line is made there, and each of its pieces is brought back. The
+  matrix is the one in force at `S`, not the one the points were given under. A matrix that
+  squeezes everything flat leaves a pen that covers nothing, and the line is not drawn.
+- *Width.* The line is as wide as the file says, to the fraction of a pixel, and painted by
+  the share of each pixel it covers: a line a third of a pixel wide is a third as dark, and
+  no line is made wider to be seen. A width of 0 is the one exception, which PDF defines as
+  the thinnest line the device has: it is one pixel wide at every zoom.
+- *Corners.* `j` chooses among PDF's three, and the shape keeps the choice of the moment of
+  `S`. By default (0, a miter join) a corner is drawn out to a point as long as the point is
+  no longer than ten line widths, which is down to an angle of 11.5 degrees between the two
+  pieces, and cut off beyond that. Round (1): an arc of the line's width around the corner
+  point, from the end of one outer edge to the start of the next. Bevel (2): cut off
+  straight across between those two. All three differ only in the piece that fills the gap
+  on the outside of the bend: the wedge between the two edge ends for a bevel, the wedge
+  drawn out to a point for a miter, and a slice of a disc for a round corner, its arc cut
+  into straight pieces that stay within a twentieth of a pixel of it. PDF words the round
+  corner as a whole disc around the corner point; only the slice is added, which is the
+  same wherever the pieces of the line are longer than half its width, and where they are
+  shorter (a wide line along a tight curve) it keeps discs from showing behind an end that
+  is cut off square. A path that turns straight back has half a disc there when corners are
+  round and nothing otherwise. Since the corner is made in the space where the pen is a
+  circle, a round corner through a matrix that stretches is part of an ellipse on the page,
+  like the pen. A number other than 0, 1 or 2 is not taken, with a warning.
+- *Ends, the limit and dashes.* An open subpath is cut off square where it ends (PDF's
+  default, butt caps), a pointed corner has the limit of ten, and no line is dashed. `J`,
+  `M` and `d` are read, and a line drawn while they ask for something else is drawn all the
+  same and counted by `dump` under `not drawn`, so that a page of dashed lines does not
+  pass for one that was drawn as written. (The limit counts only for a line whose corners
+  are pointed.)
+- *Open and closed.* A subpath is closed for a line only where the file closes it (`h`, `re`,
+  or the closing that `s` and `b` do): it then has a corner where it starts. One that merely
+  comes back to its start has two ends there. A subpath of one point, or of pieces without
+  length, draws nothing, since ends that are cut off have nothing to show for it.
+- *Curves* are cut into straight pieces as for fills, and the pieces are joined like any
+  corner, by the kind `j` has set; their corners are far too blunt to show, so a curve
+  looks the same with all three.
+- *Lines of any size.* Each piece is cut down to the square the rasterizer can take, like a
+  filled polygon, so a line from far outside the page crosses it where it should, and one
+  wider than the page covers it.
+- *Colour.* A line drawn in a pattern (`/P1 SCN`) is left out and counted, like a fill.
+
 **Text extraction** (`pdf/text`). The text comes out in drawing order, with a line break where
 the baseline moves and a space where there is a gap wider than a fifth of the type size.
 Letter-spaced text must not turn into single letters, and there are two ways it is made.
@@ -558,6 +663,56 @@ open.
   a line Ghostscript sets small glyphs on whole pixels, so the pictures cannot be laid over
   each other. `compare_with_ghostscript.py` also finds all 1254 glyphs of that page where
   Ghostscript's text output has them.
+- `test_shapes` covers filled paths the same two ways. As numbers: the path each operator
+  builds, through the matrix in force; subpaths after `h` and `re`; which operators fill and by
+  which rule, which are counted as not drawn, and what a damaged path leaves. As pixels: a rectangle whose edges
+  fall inside pixels has exactly the greys of the parts it covers; bars a twentieth of a pixel
+  wide and a wedge have the ink of their size wherever they fall; holes, overlaps and a line
+  that crosses itself are filled by their winding, and by the even-odd rule the same paths
+  have the holes that rule gives them (squares and circles two and three deep, the middle of
+  the star with the area of its pentagon); seven paths of curves with loops, cusps and
+  overlaps agree at three sizes and by both rules, pixel by pixel, with the winding of the
+  path tried at 144 points in each pixel; text and shapes cover each other in order; a shape is clipped by text; and shapes
+  a hundred million points across cover what they should.
+- `test_lines` does the same for lines. As numbers: what `S`, `s`, `B` and `b` put in the
+  display list, with the width, the matrix and the kind of corner of the moment, and what is
+  counted when a file asks for dashes, other ends or another limit. As pixels: level, upright and slanted lines have the ink
+  of their length times their width, down to a fifth of a pixel wide and wherever they fall;
+  the width follows `cm`, also one that stretches or mirrors; an open path has its ends cut
+  off and a closed one a corner there; a corner is pointed up to ten line widths and cut off
+  beyond, tried just either side of that; a width of 0 is one pixel at every zoom; a line
+  that crosses itself is no darker there; and lines from a hundred million points away, or
+  that wide, cover what they should. Circles drawn through four matrices that turn, widen
+  and slant the pen agree at three widths and two sizes, pixel by pixel, with the distance
+  from the path in the content's units, tried at 64 points in each pixel. For the three
+  kinds of corner: a right angle has the ink of its two sides and of a square, a quarter
+  disc or half a square outside the bend, and differs nowhere else; a corner too sharp for
+  a point is drawn the same pointed and cut off; a path that turns straight back has half a
+  disc when round; and lines around a triangle and a five-sided shape, through the four
+  matrices, agree pixel by pixel with what the sides of the shape say the line covers (the
+  shape grown by half the line width with its sides kept straight, that with a slice off
+  each corner, or everything within half the line width of it).
+- `tests/shapes_with_ghostscript.py` has Ghostscript draw the pages of `mkpdf shapes`, `mkpdf
+  evenodd`, `mkpdf lines` and `mkpdf joins` and compares the pictures shape by shape, at 100 and 172 dots
+  per inch (sizes at which the pages are a whole number of pixels high; at others the two
+  programs put the page half a pixel apart). Ghostscript draws at four times the size and
+  scales down, which places its edges to a sixteenth of a pixel. On the first page the
+  middle of each shape's ink is within 0.12 pixels of Ghostscript's, its ink within 0.4%, and
+  the pictures within 0.5% of the ink of each other; on the second, where four paths are
+  filled by each rule, within 0.01 pixels, 0.1% and 0.2%; and the lines of the third that are
+  at least a pixel and a half wide within 0.17 pixels, 0.5% and 2.3% (a line's ink is all
+  edge). Thinner lines are within 10%, which is the sixteenth of a pixel that Ghostscript
+  places an edge to; that they have the ink of their width is what `test_lines` says. Lines
+  of width 0 are left out: Ghostscript draws them as wide as one of the points it tries.
+  The 24 lines of the fourth page, eight paths with each kind of corner, are within 0.04
+  pixels, 0.4% and 0.6%; drawn with pointed corners throughout, 13 of the 16 that are round
+  or cut off would be outside the limits.
+  Ghostscript is told to count a pixel as inside by its middle, not to move lines onto whole
+  pixels, and to convert CMYK by the plain formula. For the row of fine detail the limits are
+  wide (2 pixels, 12%, 25%), because a bar thinner than the sixteenth of a pixel that
+  Ghostscript tries gets no ink from it, or too much; that such shapes are right is what the
+  unit tests say. The three shapes of the first page with text across them or clipped by text
+  are left out, since Ghostscript's letters are another font's.
 - `cmake -S . -B build/asan -G Ninja -DMINIPDF_SANITIZE=ON` builds everything with
   AddressSanitizer and UndefinedBehaviorSanitizer; the tests should pass there too.
 - The window is tried under `xvfb-run` with the script mode, and with real key presses from
@@ -565,10 +720,15 @@ open.
 
 ## Where planned work fits
 
-- **Shapes and images**: new operators in the interpreter, new item kinds in the display list,
-  filled through the existing rasterizer. A stroker turns paths into polygons.
+- **The rest of shapes**: `render/stroke` has the three kinds of corner and lacks round and
+  square ends, a limit for pointed corners that the file sets (it takes one already), and
+  dashes, which cut a path into pieces before it is made into a line; the settings are
+  already read. A clipping path is a mask
+  like the one text makes, built from a path.
+- **Images**: a new item kind in the display list, in the paint order with the runs and
+  shapes.
 - **Font programs**: TrueType programs are drawn from. CFF and Type 1 programs will give the
-  same `Outline`, with cubic curves added to it and to `flatten`, and a number like
+  same `Outline`, with the cubic curves that paths already use, and a number like
   `TrueType::id` for the cache key; nothing else in the renderer changes.
 - **Search and selection**: glyph positions and characters are already in the display list.
 - **Zoom and scrolling**: the viewer computes one fitted scale today; a free scale and an offset

@@ -1,5 +1,6 @@
 #include "app/report.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -99,6 +100,106 @@ void printDocumentInfo(Viewer& viewer, std::ostream& out) {
     printWarnings(doc.warnings(), "warnings  ", "          ", out);
 }
 
+namespace {
+
+// Where each run starts on the page (points from the bottom-left), the
+// height of its type, the direction of its baseline (degrees,
+// counter-clockwise from left-to-right), and its characters.
+void printRuns(const pdf::PageContent& content, std::ostream& out) {
+    char line[160];
+    std::snprintf(line, sizeof line, "  runs   %10s %9s %7s %6s  %-5s  %-7s  %s\n", "x", "y", "size", "angle", "font",
+                  "colour", "text");
+    out << line;
+    for (const pdf::TextRun& run : content.list.runs) {
+        const pdf::Glyph& g = run.glyphs.front();
+        // Where the text position was, as in `glyphs`.
+        const double x = g.x + (g.vx * run.a + g.vy * run.c) / 1000.0, y = g.y + (g.vx * run.b + g.vy * run.d) / 1000.0;
+        double angle = std::atan2(run.b, run.a) * 180 / 3.14159265358979323846;
+        if (angle < -0.05) angle += 360;
+        if (angle < 0.05 || angle > 359.95) angle = 0;
+        std::snprintf(line, sizeof line, "         %10.2f %9.2f %7.2f %6.1f  %-5s  #%06X  ", x, y,
+                      std::hypot(run.c, run.d), angle, ("/" + run.fontName).c_str(),
+                      static_cast<unsigned>(run.color.rgb()));
+        out << line << quoted(pdf::runText(run));
+        if (run.vertical) out << "  (top to bottom)";
+        if (run.renderMode == 3) out << "  (invisible)";
+        out << "\n";
+    }
+}
+
+// The box the path of each shape lies in (points from the bottom-left; the
+// control points of its curves count, so a round shape's box can be too
+// large, and the width of a line does not), its colour, and what its path
+// is made of. A fill closes a subpath with a line when it does not end
+// where it started, and that line counts; a line along the path has it only
+// where the file closes the subpath. A shape filled by the even-odd rule
+// says so, and a line says how wide it is on the page: two widths where the
+// matrix makes it wider one way than the other.
+void printShapes(const pdf::PageContent& content, std::ostream& out) {
+    char line[160];
+    std::snprintf(line, sizeof line, "  shapes %10s %9s %9s %9s  %-7s  %s\n", "x0", "y0", "x1", "y1", "colour", "path");
+    out << line;
+    for (const pdf::Shape& shape : content.list.shapes) {
+        using Op = font::Outline::Op;
+        Rect box;
+        size_t subpaths = 0, lines = 0, curves = 0, next = 0;
+        Point start, at;
+        bool open = false;
+        auto close = [&](bool byTheFile) {
+            if (open && (byTheFile || !shape.stroked) && (at.x != start.x || at.y != start.y)) ++lines;
+            open = false;
+        };
+        for (const Op o : shape.path.ops) {
+            const size_t points = o == Op::Cubic ? 3 : o == Op::Quad ? 2 : o == Op::Close ? 0 : 1;
+            if (shape.path.points.size() - next < points) break;
+            for (size_t i = 0; i < points; ++i) {
+                const Point p = shape.path.points[next + i];
+                if (next + i == 0) box = {p.x, p.y, p.x, p.y};
+                box = {std::min(box.x0, p.x), std::min(box.y0, p.y), std::max(box.x1, p.x), std::max(box.y1, p.y)};
+            }
+            if (o == Op::Move) {
+                close(false);
+                start = shape.path.points[next];
+            } else if (o == Op::Close) {
+                close(true);
+            } else {
+                // A subpath counts from its first piece on.
+                if (!open) ++subpaths;
+                open = true;
+                ++(o == Op::Line ? lines : curves);
+            }
+            if (points > 0) at = shape.path.points[next + points - 1];
+            next += points;
+        }
+        close(false);
+        std::snprintf(line, sizeof line, "         %10.2f %9.2f %9.2f %9.2f  #%06X  ", box.x0, box.y0, box.x1, box.y1,
+                      static_cast<unsigned>(shape.color.rgb()));
+        out << line << plural(subpaths, "subpath", "subpaths") << ": ";
+        if (lines > 0 || curves == 0) out << plural(lines, "line", "lines");
+        if (curves > 0) out << (lines > 0 ? ", " : "") << plural(curves, "curve", "curves");
+        if (shape.evenOdd) out << "  (even-odd)";
+        if (shape.stroked) {
+            // The widest and the narrowest the pen is on the page: the
+            // line width times how far the matrix stretches each way.
+            const double sum = shape.a * shape.a + shape.b * shape.b + shape.c * shape.c + shape.d * shape.d;
+            const double det = std::fabs(shape.a * shape.d - shape.b * shape.c);
+            const double spread = std::sqrt(std::max(sum * sum - 4 * det * det, 0.0));
+            const double widest = shape.lineWidth * std::sqrt((sum + spread) / 2);
+            const double narrowest = shape.lineWidth * std::sqrt(std::max(sum - spread, 0.0) / 2);
+            out << "  (line ";
+            if (shape.lineWidth == 0) out << "as thin as can be";
+            else if (widest - narrowest > 0.005 * widest) out << formatNumber(narrowest, 2) << " to " << formatNumber(widest, 2) << " wide";
+            else out << formatNumber(widest, 2) << " wide";
+            if (shape.join == pdf::LineJoin::Round) out << ", round corners";
+            if (shape.join == pdf::LineJoin::Bevel) out << ", corners cut off";
+            out << ")";
+        }
+        out << "\n";
+    }
+}
+
+}  // namespace
+
 void printPageDump(Viewer& viewer, int pageIndex, std::ostream& out) {
     pdf::Document& doc = viewer.document();
     const pdf::Document::Page& page = doc.page(pageIndex);
@@ -140,6 +241,14 @@ void printPageDump(Viewer& viewer, int pageIndex, std::ostream& out) {
 
     out << "  text       " << plural(c->list.runs.size(), "run", "runs") << ", " << plural(c->glyphs, "glyph", "glyphs")
         << "\n";
+    size_t lines = 0;
+    for (const pdf::Shape& shape : c->list.shapes) lines += shape.stroked;
+    const size_t fills = c->list.shapes.size() - lines;
+    out << "  shapes     ";
+    if (fills > 0) out << fills << " filled";
+    if (lines > 0) out << (fills > 0 ? ", " : "") << plural(lines, "line", "lines");
+    if (c->list.shapes.empty()) out << "none";
+    out << "\n";
 
     out << "  not drawn  ";
     std::vector<std::string> gaps;
@@ -163,29 +272,8 @@ void printPageDump(Viewer& viewer, int pageIndex, std::ostream& out) {
 
     printWarnings(c->warnings, "  warnings   ", "             ", out);
 
-    if (c->list.runs.empty()) return;
-    // Where each run starts on the page (points from the bottom-left), the
-    // height of its type, the direction of its baseline (degrees,
-    // counter-clockwise from left-to-right), and its characters.
-    char line[160];
-    std::snprintf(line, sizeof line, "  runs   %10s %9s %7s %6s  %-5s  %-7s  %s\n", "x", "y", "size", "angle", "font",
-                  "colour", "text");
-    out << line;
-    for (const pdf::TextRun& run : c->list.runs) {
-        const pdf::Glyph& g = run.glyphs.front();
-        // Where the text position was, as in `glyphs`.
-        const double x = g.x + (g.vx * run.a + g.vy * run.c) / 1000.0, y = g.y + (g.vx * run.b + g.vy * run.d) / 1000.0;
-        double angle = std::atan2(run.b, run.a) * 180 / 3.14159265358979323846;
-        if (angle < -0.05) angle += 360;
-        if (angle < 0.05 || angle > 359.95) angle = 0;
-        std::snprintf(line, sizeof line, "         %10.2f %9.2f %7.2f %6.1f  %-5s  #%06X  ", x, y,
-                      std::hypot(run.c, run.d), angle, ("/" + run.fontName).c_str(),
-                      static_cast<unsigned>(run.color.rgb()));
-        out << line << quoted(pdf::runText(run));
-        if (run.vertical) out << "  (top to bottom)";
-        if (run.renderMode == 3) out << "  (invisible)";
-        out << "\n";
-    }
+    if (!c->list.runs.empty()) printRuns(*c, out);
+    if (!c->list.shapes.empty()) printShapes(*c, out);
 }
 
 void printPageGlyphs(Viewer& viewer, int pageIndex, std::ostream& out) {
@@ -293,6 +381,10 @@ bool printGlyph(const font::TrueType& program, int index, std::ostream& out, std
             case font::Outline::Op::Quad:
                 out << " Q " << pointText(p[0]) << " " << pointText(p[1]);
                 point += 2;
+                break;
+            case font::Outline::Op::Cubic:
+                out << " C " << pointText(p[0]) << " " << pointText(p[1]) << " " << pointText(p[2]);
+                point += 3;
                 break;
             case font::Outline::Op::Close:
                 out << " Z\n";
