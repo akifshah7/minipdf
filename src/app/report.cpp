@@ -6,7 +6,9 @@
 #include <cstdio>
 #include <string>
 
+#include "base/utf8.h"
 #include "pdf/object.h"
+#include "pdf/search.h"
 #include "pdf/text.h"
 
 namespace minipdf {
@@ -492,6 +494,79 @@ void printTiming(Viewer& viewer, int pageIndex, std::ostream& out) {
     out << line;
     (void)content;
     (void)second;
+}
+
+bool printHits(Viewer& viewer, const std::string& word, std::ostream& out, std::string* error) {
+    const std::u32string needle = decodeUtf8(word);
+    size_t hitCount = 0, pagesWithHits = 0, pagesSearched = 0;
+    // Text that says nothing of what its characters are: where a font
+    // cannot name them, and in fonts that are left out.
+    size_t unreadable = 0, pagesUnreadable = 0;
+    int firstUnreadable = -1;
+    std::vector<std::string> notSearched;
+    std::string firstFailure;
+
+    for (int index = 0; index < viewer.pageCount(); ++index) {
+        std::shared_ptr<const pdf::PageContent> c = viewer.content(index);
+        if (!c->error.empty()) {
+            const std::string page = "page " + std::to_string(index + 1);
+            if (notSearched.empty()) firstFailure = page + " cannot be shown: " + c->error;
+            notSearched.push_back(page + " was not searched: it cannot be shown: " + c->error);
+            continue;
+        }
+        ++pagesSearched;
+        const pdf::PageText text = pdf::pageText(c->list);
+        size_t unreadableHere = c->glyphsLeftOut;
+        for (size_t i = 0; i < text.text.size(); ++i) {
+            if (text.text[i] == 0xFFFD && text.source[i].run >= 0) ++unreadableHere;
+        }
+        if (unreadableHere > 0) {
+            unreadable += unreadableHere;
+            if (pagesUnreadable++ == 0) firstUnreadable = index;
+        }
+
+        const std::vector<pdf::TextHit> hits = pdf::findText(c->list, text, needle);
+        if (hits.empty()) continue;
+        char line[160];
+        if (hitCount == 0) {
+            std::snprintf(line, sizeof line, "%6s %10s %9s %8s %7s  %s\n", "page", "x", "y", "width", "size", "text");
+            out << line;
+        }
+        hitCount += hits.size();
+        ++pagesWithHits;
+        for (const pdf::TextHit& hit : hits) {
+            // Where the hit starts, as `glyphs` has it, and how far it runs
+            // along its line: the first of them when it is on several.
+            const pdf::TextHit::Stretch first = hit.lines.empty() ? pdf::TextHit::Stretch() : hit.lines.front();
+            std::snprintf(line, sizeof line, "%6d %10.3f %9.3f %8.3f %7.2f  ", index + 1, first.x, first.y,
+                          std::hypot(first.dx, first.dy), first.size);
+            std::string found;
+            for (size_t i = hit.begin; i < hit.end; ++i) appendUtf8(found, text.text[i] == '\n' ? U' ' : text.text[i]);
+            out << line << quoted(found);
+            const pdf::PageText::Source from = text.source[hit.begin];
+            if (from.run >= 0 && c->list.runs[static_cast<size_t>(from.run)].vertical) out << "  down";
+            if (hit.lines.size() > 1) out << "  (over " << hit.lines.size() << " lines)";
+            out << "\n";
+        }
+    }
+
+    out << (hitCount ? plural(hitCount, "hit", "hits") + " on " + plural(pagesWithHits, "page", "pages") : "no hits")
+        << " (" << plural(pagesSearched, "page", "pages") << " searched";
+    if (!notSearched.empty()) out << ", " << plural(notSearched.size(), "page", "pages") << " could not be";
+    out << ")\n";
+    if (unreadable > 0) {
+        out << plural(unreadable, "character", "characters") << " on ";
+        if (pagesUnreadable == 1) out << "page " << firstUnreadable + 1;
+        else out << pagesUnreadable << " pages (the first is page " << firstUnreadable + 1 << ")";
+        out << (unreadable == 1 ? " is" : " are") << " in a font that does not say what they are, and were not searched\n";
+    }
+    for (const std::string& page : notSearched) out << page << "\n";
+
+    if (notSearched.empty()) return true;
+    *error = notSearched.size() == 1
+                 ? firstFailure
+                 : std::to_string(notSearched.size()) + " pages cannot be shown and were not searched; the first: " + firstFailure;
+    return false;
 }
 
 }  // namespace minipdf

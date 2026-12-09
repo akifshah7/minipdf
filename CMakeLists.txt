@@ -40,6 +40,7 @@ add_library(minipdf_core STATIC
   src/pdf/object.cpp
   src/pdf/parser.cpp
   src/pdf/repair.cpp
+  src/pdf/search.cpp
   src/pdf/text.cpp
   src/render/flatten.cpp
   src/render/glyphcache.cpp
@@ -90,6 +91,8 @@ add_executable(minipdf_tests
   tests/test_glyphdraw.cpp
   tests/test_shapes.cpp
   tests/test_lines.cpp
+  tests/test_search.cpp
+  tests/test_reading.cpp
 )
 target_link_libraries(minipdf_tests PRIVATE minipdf_app pdfwriter)
 # The Flate code is all written here. Where zlib is installed, the tests also
@@ -148,10 +151,15 @@ set_tests_properties(broken_read_truncated PROPERTIES FIXTURES_REQUIRED broken_t
   PASS_REGULAR_EXPRESSION "the page is damaged: its content is cut off where the file ends")
 # Exit status 1 exactly (a crash would also be a failure, but not this one),
 # with the reason printed.
+# A fourth argument names the test, for a second one on the same file.
 function(add_exit_1_test kind commands reason)
-  add_test(NAME broken_fail_${kind} COMMAND sh -c
+  set(name ${kind})
+  if(ARGC GREATER 3)
+    set(name ${ARGV3})
+  endif()
+  add_test(NAME broken_fail_${name} COMMAND sh -c
     "out=$('$<TARGET_FILE:minipdf>' --no-window '${CMAKE_BINARY_DIR}/broken-${kind}.pdf' -e '${commands}' 2>&1); status=$?; echo \"$out\"; test $status -eq 1 && echo \"$out\" | grep -q '${reason}'")
-  set_tests_properties(broken_fail_${kind} PROPERTIES FIXTURES_REQUIRED broken_${kind})
+  set_tests_properties(broken_fail_${name} PROPERTIES FIXTURES_REQUIRED broken_${kind})
 endfunction()
 add_exit_1_test(truncated "page 3; text; page 4; text" "^minipdf: text: page 4 cannot be shown: the page (object 17) is missing")
 add_exit_1_test(badpage "page 2; dump" "^minipdf: dump: page 2 cannot be shown: its content cannot be read: object 13 is not in the file")
@@ -182,6 +190,34 @@ if(GHOSTSCRIPT)
     set_tests_properties(filters_ghostscript_${name} PROPERTIES FIXTURES_REQUIRED "sample;filters_${name}")
   endforeach()
 endif()
+
+# An article in columns, the same page drawn in five orders: the text of
+# each has to be the text of the first, but for the head and the foot, which
+# say which page it is. And a sentence that runs from the foot of the first
+# column to the head of the second is found on the page drawn from the bottom
+# up.
+add_test(NAME columns_write COMMAND mkpdf columns ${CMAKE_BINARY_DIR}/sample-columns.pdf)
+set_tests_properties(columns_write PROPERTIES FIXTURES_SETUP columns)
+add_test(NAME columns_read COMMAND sh -c
+  "page() { '$<TARGET_FILE:minipdf>' --no-window '${CMAKE_BINARY_DIR}/sample-columns.pdf' -e \"page $1; text\" | sed '1d;$d'; }; first=$(page 1); echo \"$first\" | grep -q '^1 Introduction$' || exit 1; for n in 2 3 4 5; do test \"$(page $n)\" = \"$first\" || { echo \"page $n reads differently from page 1\"; exit 1; }; done")
+set_tests_properties(columns_read PROPERTIES FIXTURES_REQUIRED columns)
+add_test(NAME columns_find COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/sample-columns.pdf
+  -e "find \"the type size. the reader opens the manual and expects\"")
+set_tests_properties(columns_find PROPERTIES FIXTURES_REQUIRED columns
+  PASS_REGULAR_EXPRESSION "     3    117.639    87.000  179.361   10.00  [^\n]*\\(over 2 lines\\)")
+
+# A figure across both columns halfway down the page: both columns above it
+# are read first, then its labels and caption, then both columns under it.
+# Page 9 is drawn across the columns and page 10 with each column whole, past
+# the figure; a sentence that runs from the foot of the left column above the
+# figure to the head of the right one is found.
+add_test(NAME columns_figure_read COMMAND sh -c
+  "page() { '$<TARGET_FILE:minipdf>' --no-window '${CMAKE_BINARY_DIR}/sample-columns.pdf' -e \"page $1; text\" | sed '1d;$d'; }; ninth=$(page 9); echo \"$ninth\" | grep -B2 '^Figure 1[.] ' | head -n 1 | grep -q '^key press[.]$' || { echo 'the figure is not read after both columns above it'; exit 1; }; echo \"$ninth\" | grep -A1 'draws its lines in[.]$' | tail -n 1 | grep -q '^Every page is described by a short program that places$' || { echo 'the left column under the figure is not read after its caption'; exit 1; }; test \"$(page 10)\" = \"$ninth\" || { echo 'page 10 reads differently from page 9'; exit 1; }")
+set_tests_properties(columns_figure_read PROPERTIES FIXTURES_REQUIRED columns)
+add_test(NAME columns_figure_find COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/sample-columns.pdf
+  -e "find \"opens the manual and expects the first page at once. pages hang\"")
+set_tests_properties(columns_figure_find PROPERTIES FIXTURES_REQUIRED columns
+  PASS_REGULAR_EXPRESSION "    10    224.481   455.000   72.519   10.00  [^\n]*\\(over 2 lines\\)")
 
 # The page of everything text can do, and the chart of the built-in font.
 add_test(NAME text_write COMMAND mkpdf text ${CMAKE_BINARY_DIR}/sample-text.pdf)
@@ -418,3 +454,9 @@ add_exit_1_test(nodata "page 1; text; page 2; text"
 set_tests_properties(sample_write PROPERTIES FIXTURES_SETUP sample)
 set_tests_properties(sample_read PROPERTIES FIXTURES_REQUIRED sample
   PASS_REGULAR_EXPRESSION "text       38 runs, 976 glyphs")
+# A word looked for through the whole file, and the same in a file that has
+# lost its last page, where the hits of the others come with exit status 1.
+add_test(NAME sample_find COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/sample-tour.pdf -e "find TURNED")
+set_tests_properties(sample_find PROPERTIES FIXTURES_REQUIRED sample
+  PASS_REGULAR_EXPRESSION "     3    213.140   700.000   62.220   20.00  \"turned\".*17 hits on 3 pages \\(4 pages searched\\)")
+add_exit_1_test(truncated "find turned" "^10 hits on 2 pages (3 pages searched, 1 page could not be)" truncated_find)

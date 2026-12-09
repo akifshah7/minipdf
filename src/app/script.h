@@ -31,7 +31,8 @@ extern const char* const kScriptHelp;
 // Stops at the first command that fails and returns false with `error` set.
 // A command that needs the page's content (dump, text, save, timing) fails on
 // a page that cannot be shown; screenshot does not, since the window shows the
-// reason.
+// reason. find, which reads every page, prints the hits of the pages it can
+// read and then fails if there was one it could not.
 bool runScript(Session& session, const std::string& script, std::ostream& out, std::string* error);
 
 }  // namespace minipdf

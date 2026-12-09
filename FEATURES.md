@@ -81,8 +81,23 @@ What works today (ticked), what is known to be wrong or missing in it, and every
 - [x] Anti-aliasing by the area a shape covers of each pixel, for both fonts: exact along a row
   of pixels, and down it wherever the edges of the shape start and end, so a thin level bar
   has the ink of its thickness wherever it lies between two rows
-- [x] Text extraction in drawing order, with spaces and line breaks put back; letter-spaced text
-  comes out as words, whether it is spaced with `Tc` or by moving each letter
+- [x] Text extraction with spaces and line breaks put back; letter-spaced text comes out as
+  words, whether it is spaced with `Tc` or by moving each letter
+- [x] The text in the order it is read in, whatever order the file draws it in: text in two
+  or more columns column by column (also where the file draws it line by line across the
+  columns, the right column first, or in no order), with a title, an abstract and a page
+  number across the columns in their places, and a running head before them; one column
+  from the top down (also where the file draws it from the bottom up, or the foot first).
+  Where a figure lies across the columns halfway down the page, both columns above it are
+  read first, then its labels and caption, then both columns under it, in whatever order
+  the file draws them; the short last line of a caption stays with the caption, and two
+  or three lines above or under the figure are read as columns too.
+  Columns are told from tables and labels by their lines being full, set flush or ragged,
+  and in Chinese, Japanese and Korean; a list's numbers and a table's rows stay with what
+  they stand next to
+- [x] A line that the file draws in pieces out of order (letters or words from right to left,
+  a word set into its line afterwards) reads in the order it stands in; text drawn twice
+  to make it bold is read once
 
 **Fonts in the file**
 - [x] Text in an embedded TrueType font is drawn from the font's own outlines, anti-aliased, at
@@ -201,6 +216,12 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   how wide it is on the page and whether its corners are round or cut off),
   `glyphs` every glyph with its place, advance, font,
   code and text
+- [x] `find WORD`: every place in the document whose text has the word, whichever case its
+  letters are in: the page, where on it the hit starts (as `glyphs` gives the place of a
+  glyph), how long it is along its line, the size of its type and its text; then how many
+  hits there are. Several words in quotes are found also where a line break lies between
+  them. It says how much text it could not search, and fails after printing the hits when
+  a page cannot be shown
 - [x] `font NAME`: what was read from the program a font of the page embeds (its tables, code
   maps and problems, and the glyph of each code); `outlines NAME [N]`: the outlines of its
   glyphs, or of glyph N, as lines of `M`, `L`, `Q` and `Z` in the units of the font
@@ -262,6 +283,16 @@ What works today (ticked), what is known to be wrong or missing in it, and every
 - [x] `mkpdf lines`: one page of lines: widths from 0 to 8 points, open and closed paths,
   corners from 60 degrees down to 8, outlines over fills, curves, colours, lines through
   `cm`, and lines thinner than a pixel
+- [x] `mkpdf columns`: ten pages of an article set in columns. The first five are one page
+  drawn in five orders (as it is read, line by line across the columns, from the bottom
+  up, the right column first, in no order), whose text has to come out the same; the
+  next three are set ragged, in three columns, and with a last column of three lines; the
+  last two have a figure across both columns halfway down, drawn across the columns and
+  with each column whole, and have to come out the same too.
+  `pdfwriter` sets a page as lines with their places before it draws them (`Line`,
+  `setArticle`, `inDrawOrder`), so that a test can draw a page in any order;
+  `tests/test_reading.cpp` does, and also keeps lists, tables and blocks that are no
+  columns as they are drawn
 - [x] `mkpdf joins`: one small page of the three kinds of corner: open and closed paths, a
   rectangle with `B`, wide and thin lines, a corner too sharp for a point, a curve and a
   line through `cm`, each drawn with `0 j`, `1 j` and `2 j`
@@ -355,10 +386,71 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   is not clipped.
 - **Letter spacing made by moving letters is a judgement.** `Tc` spacing is exact. Letters moved
   one by one are taken as letter-spaced when at least five gaps in a row are alike; a shorter
-  word spaced that way still comes out as single letters, and a row of single letters set
-  evenly and less than an em apart (a line of variables, say) would be joined into a word.
-- Text is extracted in the order the file draws it, which need not be reading order (columns,
-  tables). Text hidden by a clip, or drawn invisibly, is extracted like any other.
+  word spaced that way still comes out as single letters (`find` finds it all the same), and
+  a row of single letters set evenly and less than an em apart (a line of variables, say)
+  would be joined into a word.
+- **Putting a line together from pieces is a judgement too.** Pieces drawn out of order are
+  joined when they lie on one baseline no more than 0.8 of the type's height apart: two
+  columns set closer than that would be read across, line by line. A raised or lowered
+  figure drawn after its line is a line of its own. Where different text lies over text (a
+  word struck through with other letters), nothing is joined.
+- **The reading order is a judgement, and it gives up rather than guess.** Columns are seen
+  only where a band of white an em wide runs between them and one side at least is running
+  text: at least three lines that end flush at the right edge and a third of the side's
+  lines, or, set ragged, five full lines and half of them. Columns of short lines,
+  formulas or single long words give no such sign, and neither do columns closer together
+  than an em. Such a page, and any part of a page with a band of white through it that
+  was not taken for columns, stays in the order it is drawn in: right for most files, and
+  wrong where the file draws that part out of order.
+- **What the reading order gets wrong.** A table is read by rows only when it is drawn by
+  rows; one whose cells are paragraphs is read column by column. Columns with something
+  across them in the middle of the page are always read above it, both columns, and then
+  below it: right for a wide figure whose text is set that way and for text that starts
+  anew under a heading, wrong for a page whose left column runs on under the figure.
+  Labels in the picture that stand within two lines of the text, or that start where its
+  lines start, are read in the column they stand in. The pieces of a running head that
+  stands close to the columns are read as the first lines of the columns under them. A
+  list whose numbers stand out in front, drawn out of order, is not put right. Text at
+  another angle than most of the page stays where it was drawn, and a page that is half
+  upright and half sideways has only the larger half put in order. A page of more than
+  20,000 pieces of text is left as it is drawn.
+- **A wide figure with no line across the columns is not seen.** A figure is known to lie
+  across the columns only by a line of it that does, which is nearly always its caption.
+  One with nothing across them (a picture with a short caption set at the left, or with a
+  caption under each half) is not seen, and the columns are read down past it: the left
+  column to the foot of the page, then the right one, where the rest of such pages is
+  read above the figure first. All that shows it is the gap it leaves in both columns,
+  and two figures side by side leave the same gap.
+- **A line that sticks out into a narrow gutter cuts the columns in two.** A line too long
+  for its column that leaves less than an em of white before the next column counts as
+  lying across both, and closer than 0.8 of the type's height it is joined to the line
+  beside it as one line. What is above it is then read first, both columns, then that
+  line, then what is below, where the page should be read down each column. In a layout
+  whose gutter is little more than an em, a line a hair too long is enough.
+- **Only made-up pages have been tried.** The reading order has been worked out on pages
+  from `mkpdf` and the tests, set like articles; no article from a publisher or from TeX
+  is on this machine. Their columns should be found, since they are set flush and a band
+  of white runs between them, but what their figures, formulas, footnotes and marginal
+  line numbers do to it has not been seen.
+- **Search is one command of the script mode.** The window has no search yet: nothing to
+  type a word into, no highlights, no next and previous hit. `find` reads every page of
+  the document each time it is run (about two and a half seconds for the 3000 pages of the
+  sample book)
+  and prints where a hit starts and how long it is along its line, not yet a box around
+  it.
+- **What search takes for the same letter.** Capitals and small letters of Latin, Greek and
+  Cyrillic, from a table written here, one character for one: `ß` does not find `SS`, an
+  accented letter does not find the plain one, and the case of other scripts is left as
+  it is. The word is found inside longer words too, and there is no way yet to ask for
+  whole words or for the exact case.
+- **Search follows the extracted text.** A word is found however its line is drawn: letter
+  by letter, in pieces out of order, or with its letters apart. Several words are found
+  across a line break, and from the foot of one column to the head of the next, wherever
+  the reading order is found; where it is not (see above), only where the page draws the
+  second line straight after the first. A word that the page divides with a hyphen at the
+  end of a line is not found. Text in a font that does not say what its characters are
+  cannot be found; `find` says how many characters that is.
+- Text hidden by a clip, or drawn invisibly, is extracted like any other.
 - **The predefined CMaps are not there.** Text in a font that names one of the CMaps for
   Chinese, Japanese or Korean encodings (`UniJIS-UCS2-H`, `90ms-RKSJ-H` and so on) is left
   out, and `dump` says so; such fonts are common in files from East Asia that do not embed
@@ -557,9 +649,23 @@ What works today (ticked), what is known to be wrong or missing in it, and every
 - [ ] Actual size and a scale typed in; the zoom remembered
 - [ ] Drag to pan; a scroll bar
 - [ ] Go to a page by number; back and forward through visited positions
-- [ ] Search: find as you type, next and previous match, highlights, whole-document search in the
-  background
-- [ ] Text selection and copy; text extraction in reading order (columns, tables)
+- [x] Search from a script: `find WORD` prints every hit in the document with its page and
+  place
+- [ ] Search in the window: find as you type, next and previous match, highlights,
+  whole-document search in the background
+- [ ] Search for whole words and with the case kept; letters found whatever their accents;
+  words divided at the end of a line
+- [x] Text extraction in reading order: columns, and lines drawn out of order
+- [x] A figure across the columns in the middle of the page: both columns above it, the
+  figure, both columns under it
+- [ ] A wide figure with no line across the columns (a picture with a short caption set at
+  the left, or a caption under each half): seen by the gap it leaves in both columns, and
+  told from two figures side by side, which leave the same gap
+- [ ] Narrow gutters: a line that sticks out of its column and leaves less than an em
+  before the next one is read as a line of its column, not as lying across both, and is
+  not joined to the line beside it; today it cuts the columns in two
+- [ ] Text selection and copy; tables read by rows however they are drawn; reading order for
+  text at more than one angle
 - [ ] Outline (bookmarks) panel; page labels
 - [ ] Links: jump within the document, show external targets
 - [ ] Rotate the view; two-page and facing layouts; full screen and presentation mode

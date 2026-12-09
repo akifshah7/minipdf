@@ -263,7 +263,27 @@ A script runs commands against the same viewer and window that the keyboard driv
 `info` prints what was read from the file, `dump` what was read from the current page (fonts,
 every text run with its position, every filled shape and line, and what was not drawn), `text` the page's text, `glyphs`
 every glyph with its place, advance, font, code and text, `font` and `outlines` what was read
-from a font program the file embeds. `save` writes the whole page as PNG or PPM, at the size
+from a font program the file embeds. `find WORD` looks through the whole document and prints
+every place that has the word, in capitals or small letters: the page, where on it the hit
+starts, how long it is and its text. It goes by the text as it stands on the page, so a word
+is found also where the file draws it letter by letter, with its letters apart, or in pieces
+out of order.
+
+`text` and `find` read a page in the order it is read in, not the order the file draws it
+in: text in columns column by column, and a page from the top down, also where the file
+draws its lines across the columns, from the bottom up or in no order. `mkpdf columns`
+writes an article in two columns whose first five pages are the same page drawn in five
+such orders; all five print the same text, and a sentence that runs from the foot of the
+first column to the head of the second is found on each. Pages 9 and 10 have a figure
+across both columns halfway down: both columns above it are read first, then its caption,
+then both columns under it, whichever way the file draws them:
+
+    ./build/mkpdf columns scratch/columns.pdf
+    ./build/minipdf --no-window scratch/columns.pdf -e "page 5; text"
+    ./build/minipdf --no-window scratch/columns.pdf -e 'find "the manual and expects"'
+
+Where a page gives no sign of what it is (a table, a chart, labels beside their text), it
+is left in the order it is drawn in. `save` writes the whole page as PNG or PPM, at the size
 the window shows it or at a given DPI. `scroll N` moves
 the window N pixels down the document, or up when N is negative, `zoom page`, `zoom
 width`, `zoom in` and `zoom out` change the zoom, and `key Down`, `key PageDown` or `key
@@ -271,6 +291,7 @@ Ctrl+Plus` does what the key does; `screenshot` then saves the window as it is s
 the current page is the one most in view:
 
     ./build/minipdf --no-window scratch/tour.pdf -e "resize 520 660; scroll 450; screenshot scratch/window.png; text"
+    ./build/minipdf --no-window scratch/tour.pdf -e 'find turned; find "crop box"'
 
 `--no-window` needs no display. `./build/minipdf --help` lists all
 commands. Without a real screen, run the window under `xvfb-run -a`.

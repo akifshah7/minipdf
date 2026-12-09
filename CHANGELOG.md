@@ -21,6 +21,22 @@ steps about the middle of the window (the first three entries under **Viewer**, 
 nine under Changed, and the entries on zoom and on what is kept in memory under Known
 problems). What that left to do is in the plan in `FEATURES.md`: zoom by Ctrl and the
 wheel, a zoom indicator, fitting again after stepping, and a bound on the fonts kept.
+Search has a beginning, of 2026-12-10: `find` in a script prints every place in the
+document that has a word (the entry on `find` under **Viewer**, the one on `pageText`
+under Changed, and the one on search under Known problems); the window has no search yet.
+With it came the order text is read in: text in columns comes out column by column, and
+a page from the top down, whatever order the file draws its lines in (the entry on
+reading order under **Viewer**, `mkpdf columns` under **Test tools**, the entry on `text`
+under Changed, and two under Known problems).
+Also of 2026-12-10 is what the search needed from the text: a line that the file
+draws letter by letter or in pieces out of order is found as it stands on the page (in
+the entry on text extraction under **Viewer**), and where a figure lies across the
+columns halfway down a page, both columns above it are read before the figure and both
+columns under it after, however the file draws them (the entry on a figure across the
+columns, after the one on reading order). Two things found on the way are not done and
+have an entry each under Known problems and a line in the plan: a wide figure with no
+line across the columns is not seen, and a line that sticks out into a narrow gutter
+cuts the columns in two.
 Nothing has been released, and the only PDF files from elsewhere it has been tried on are two
 small ones from ImageMagick and one from Ghostscript.
 
@@ -78,12 +94,43 @@ small ones from ImageMagick and one from Ghostscript.
   their accented letters, the accented letters of central and eastern Europe, Greek, and the
   commoner signs of the Symbol font.
 - Text extraction with spaces and line breaks put back. Letter-spaced text comes out as words,
-  whether spaced with `Tc` or by moving each letter.
+  whether spaced with `Tc` or by moving each letter. A line that the file draws in pieces
+  out of order (its letters or words from right to left, a word set into it afterwards)
+  reads in the order it stands in, and text drawn twice a hair apart, as for bold, is read
+  once.
+- Reading order: the text of a page comes out in the order it is read in, also where the
+  file draws it in another. Text in two or more columns is read column by column, whether
+  the file draws it that way, line by line across the columns, the right column first or
+  in no order at all; a title, an abstract and a page number that lie across the columns
+  keep their places, and a running head is read before the columns. One column is read
+  from the top down, also where it is drawn from the bottom up or with its foot first.
+  Columns are known by the band of white between them and by the full lines of running
+  text, set flush or ragged, also in Chinese, Japanese and Korean. A table, a chart, and
+  a list with its numbers out in front are left in the order they are drawn in. `text`
+  and `find` both go by this order, so several words are found from the foot of one
+  column to the head of the next.
+- A figure across the columns. Where a figure as wide as the page stands halfway down
+  it, both columns above it are read first, then the labels in it and its caption, then
+  both columns under it, in whatever order the file draws them, also when it draws each
+  column whole past the figure. The short last line of a caption is read with the
+  caption and not as the first line of the column under it, two or three lines of the
+  columns above or under the figure are read as columns, and the numbers and names in
+  the picture are read with the figure, not as the last lines of the columns.
 - Script mode (`-e "..."`, `--script FILE`, `--no-window`): `open`, paging, `scroll`, `zoom`,
   `key`, `resize`, `save` (PNG or PPM), `screenshot`, `info`, `dump`, `text`, `glyphs`,
   `timing`.
 - `font NAME` prints what was read from the program a font of the page embeds, and `outlines
   NAME [N]` the outlines of its glyphs.
+- `find WORD` in a script looks through the whole document and prints every place whose
+  text has the word, whichever case its letters are in (Latin, Greek and Cyrillic): the
+  page, where on it the hit starts, how long it is along its line, the size of its type
+  and its text, and then how many hits there are. The word is found inside longer words as
+  well; several words in quotes are found also across a line break. A word is found
+  however its line is drawn: letter by letter, in pieces out of order, or, for a short
+  word, with its letters set apart (`w o r d`). It says how many
+  characters it could not search because their font does not say what they are. Where a
+  page cannot be shown, the hits of the other pages are printed and the script ends with
+  the reason and exit status 1.
 
 - Shapes: paths built with `m l c v y h re` and filled with `f` or `F` by the non-zero winding
   rule or with `f*` by the even-odd rule, in the fill colour, anti-aliased like the text and
@@ -186,6 +233,13 @@ small ones from ImageMagick and one from Ghostscript.
   `tests/test_lines.cpp` check the paths and the drawing against areas worked out by hand
   and, for lines, against how far a pen of their width reaches and what each kind of
   corner covers.
+- `mkpdf columns` writes ten pages of an article set in columns: one page drawn in five
+  orders, whose text has to be the same in each, the same set ragged, in three columns
+  and with a last column of three lines, and twice with a figure across both columns
+  (`Article::figureTop` and what follows it), drawn across the columns and with each
+  column whole. `pdfwriter` sets a page as lines with their
+  places (`Line`, `Page::line`, `Page::wrap`, `setArticle`) and hands them out in the
+  order to draw them in (`inDrawOrder`).
 - `tests/word_spacing_with_ghostscript.py` checks against Ghostscript's drawing that word
   spacing leaves two-byte codes alone, and `tests/vertical_with_ghostscript.py` that a glyph
   written down the page hangs from the text position as its metrics say.
@@ -194,7 +248,7 @@ small ones from ImageMagick and one from Ghostscript.
   agree to 0.01 pt) and checks the font tables in the source against Ghostscript's fonts. On
   the page with stray bytes in its strings the two pass over the same 30 places and agree on
   all 1413 glyphs of the page.
-- 257 unit tests and 125 end-to-end runs under `ctest`, among them 80,000 randomly damaged
+- 282 unit tests and 132 end-to-end runs under `ctest`, among them 80,000 randomly damaged
   files and 6,000 randomly damaged fonts that must neither crash nor hang; a sanitizer build
   (`-DMINIPDF_SANITIZE=ON`). The tests
   compare the Flate code with zlib where zlib is installed. That is the only use of zlib, and
@@ -254,6 +308,14 @@ small ones from ImageMagick and one from Ghostscript.
   an open line off square; the round pen of the built-in font, which it drew by default, is
   a function of its own beside it (`strokeWithRoundPen`). The built-in font is drawn as
   before.
+- `text` prints a page in the order it is read in where it printed it in the order it is
+  drawn in. A page drawn in reading order prints as before; one drawn otherwise now has
+  its lines from the top down and its columns one after the other, and the pieces of a row
+  that stands by itself from left to right.
+- `pdf/text` gives the text of a page character by character with the glyph each came from
+  (`pageText`), which is what search works on; `extractText` is those characters as UTF-8
+  and gives what it gave for every line drawn in one go. `base/utf8` reads UTF-8 as well
+  as writing it (`decodeUtf8`).
 - `dump` says of a font with an embedded TrueType program `embedded TrueType program read (101
   glyphs)`, or what is wrong with it, where it said `embedded program not read yet`; it still
   says that of CFF and Type 1 programs. A font descriptor that names a `/FontFile2` which is
@@ -320,7 +382,35 @@ small ones from ImageMagick and one from Ghostscript.
   word spacing after the two-byte code 0x0020. The first two are covered by unit tests only;
   the third is checked against what Ghostscript draws.
 - Letter spacing made by moving single letters is recognised from five alike gaps on; shorter
-  words spaced that way still come out as single letters.
+  words spaced that way still come out as single letters, though `find` finds them.
+- Pieces of a line drawn out of order are joined only when no more than 0.8 of the type's
+  height apart, so columns set closer than that are read across.
+- The reading order is found only where the page shows it: columns with a band of white an
+  em wide between them and full lines of running text on one side at least. Columns of
+  short lines, formulas or single long words, a table, labels beside their text and any
+  part of a page with a band of white through it that is not taken for columns stay in
+  the order they are drawn in, which is wrong where the file draws them out of order;
+  there `find` does not find several words across a line break either. A table whose
+  cells are paragraphs is read column by column. Columns with something across them in
+  the middle of the page are read above it and then below it, always, which is wrong
+  where the left column runs on under a figure. Labels in a wide figure that stand
+  within two lines of the text are read in the column they stand in. Text at another
+  angle than most of the page is not put in order, nor is a page of more than 20,000
+  pieces.
+- A wide figure with no line across the columns is not seen. A figure is known to lie
+  across the columns by a line of it that does, which is nearly always its caption; a
+  picture with a short caption set at the left, or with a caption under each half, has
+  none, and the columns are read down past it, the left one to the foot of the page
+  before the right one. Nothing but the gap it leaves in both columns shows it, and two
+  figures side by side leave the same gap.
+- A line that sticks out into a narrow gutter cuts the columns in two. Where a line is
+  too long for its column and leaves less than an em of white before the next column
+  (in a layout whose gutter is little more than an em, a line a hair too long does), it
+  counts as lying across the columns, and closer than 0.8 of the type's height it is
+  joined to the line beside it as one line. The page is then read above that line, both
+  columns, then the line, then below it, where it should be read down each column.
+- The reading order has only been tried on pages from the project's own writer, set like
+  articles: no article from a publisher or from TeX is on the machine.
 - No encrypted files and none of the filters that only images use (DCT, CCITT, JBIG2, JPX);
   these are refused with a message naming the cause.
 - A stream that leaves out its end marker is marked as damaged though all of it is shown, and
@@ -334,6 +424,12 @@ small ones from ImageMagick and one from Ghostscript.
 - The tests have to run one after another: the comparisons of text with Ghostscript write
   the same file, and under `ctest -j8` two to four of them fail. The unit tests take about
   two minutes, 70 seconds of them in one test of filled curves.
+- Search is the `find` command of the script mode and nothing else: the window has no way
+  to type a word, no highlights and no next hit. It takes capitals and small letters as
+  the same but not accented and plain ones, finds the word inside longer words with no
+  way to ask for whole words, does not put together a word divided at the end of a line,
+  and reads every page of the document for every search (about two and a half seconds for
+  3000 pages).
 - Images, form XObjects and text in Type 3 fonts are not drawn. Embedded CFF and
   Type 1 fonts are not read, and their text shows in the built-in font.
 - Zoom is by the keyboard only, in fixed steps, about the middle of the window: no Ctrl

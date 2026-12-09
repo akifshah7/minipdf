@@ -19,8 +19,8 @@ at once and scrolls through it faster than a key repeats.
 3. **Content interpreter** (`src/pdf/content`): runs a page's operators and tracks the graphics
    and text state. It reads tokens straight from the lexer, without building objects.
 4. **Display list** (`DisplayList` in `content.h`): what the page draws, in page coordinates and
-   independent of zoom. One list serves drawing at any size, text extraction and, later, search
-   and selection. It holds text runs, filled shapes and lines, with the order they are painted in, and
+   independent of zoom. One list serves drawing at any size, text extraction, search and,
+   later, selection. It holds text runs, filled shapes and lines, with the order they are painted in, and
    the shapes that text in the clipping render modes clips what follows to; images will be
    added as a further item kind in that order.
 5. **Renderer** (`src/render`): draws a display list onto a `Pixmap` through a page-to-pixel
@@ -37,7 +37,7 @@ at once and scrolls through it faster than a key repeats.
 | Folder | Contents |
 | --- | --- |
 | `src/base` | file mapping, Flate decompression, points and matrices, UTF-8 |
-| `src/pdf` | lexer, parser, objects, document, repair, filters, encodings, CMaps and ToUnicode maps, fonts, content interpreter, text extraction |
+| `src/pdf` | lexer, parser, objects, document, repair, filters, encodings, CMaps and ToUnicode maps, fonts, content interpreter, text extraction, search |
 | `src/font` | the built-in font, the glyph list (glyph name to character) and the metrics of the 14 standard fonts; the reader of TrueType font programs (`truetype`) and the outlines it gives (`outline`), which is also how a page's paths are kept; the `*_data.inc` files are made by `scripts/make_font_tables.py` |
 | `src/render` | rasterizer, pixmap (and PNG/PPM output), outlines made into polygons (`flatten`), lines made into shapes (`stroke`), glyph cache, page renderer |
 | `src/view` | viewer state, page fitting, caches |
@@ -154,7 +154,10 @@ else still comes up empty, and `dump` says what was left out.
 
 In script mode, `dump`, `text`, `save` and `timing` fail on a page that cannot be shown: the
 script stops there with the reason on standard error and exit status 1. Turning to the page and
-`screenshot` do not fail, because the window has something true to show.
+`screenshot` do not fail, because the window has something true to show. `find` reads every
+page: it prints the hits of the pages it can read, says which it could not, and then fails
+in the same way, so that a search that missed a page is not taken for one that found nothing
+there.
 
 **Rasterizer** (`render/raster`). One scanline rasterizer serves glyphs and shapes.
 Each pixel row is cut into thin bands, at every eighth of its height and wherever an edge of the
@@ -664,14 +667,190 @@ What is decided here:
   wider than the page covers it.
 - *Colour.* A line drawn in a pattern (`/P1 SCN`) is left out and counted, like a fill.
 
-**Text extraction** (`pdf/text`). The text comes out in drawing order, with a line break where
-the baseline moves and a space where there is a gap wider than a fifth of the type size.
+**Text extraction** (`pdf/text`). The text starts out in drawing order, with a line break where
+the baseline moves or the text goes back along it, and a space where there is a gap wider
+than a fifth of the type size. Lines that were drawn in pieces are then put together, and
+the lines of the page are put in the order they are read in where that can be told (both
+below).
 Letter-spaced text must not turn into single letters, and there are two ways it is made.
 Character spacing (`Tc`) is part of each glyph's advance in the display list, so it makes no gap
 at all. Letters moved one by one (numbers in a `TJ` array, or an operator per letter) do make
 gaps; there the usual gap between the letters of one operator, or failing that of the line, is
 taken as the letter spacing, when there are at least five gaps and most of them are alike, and
 only what is wider than that by a fifth of the type size is a space.
+
+*A line drawn in pieces out of order* (`mendLines`). Some files draw the letters of a word
+from the last to the first, the second half of a line before the first, or a word in another
+font after the rest of its line, into the room left for it. Drawing order alone would give
+each piece a line of its own, and the word would be nowhere in the text. So what was drawn in
+one go is a line only to begin with, and lines that belong together are put together: those
+that run the same way (to within about a degree), lie on one baseline (within 0.3 of the
+smaller type's height) and reach each other (no more than 0.8 of the larger type's height
+between them along the line). Their pieces, a piece being a stretch with no gap in it wide
+enough for a space, are sorted by where they stand along the line, and the mended line
+takes the place of the first of them in the text. The gaps between the pieces are then
+judged like any others, so the spaces between words and the letter spacing come out as for
+a line drawn in order. Three things keep this from doing harm:
+
+- *The same text twice.* A piece that says what the piece under it says, within a quarter
+  of the type's height of it at both ends, is text drawn twice a hair apart to make it bold
+  or give it a shadow. It is in the text once, the first drawing of it.
+- *Text over other text.* Where pieces lie over each other by more than 0.3 of the type's
+  height and say different things (a word and a row of underscores under it), sorting them
+  into each other would leave neither readable. Those lines stay as they were drawn, each
+  on its own.
+- *The reach.* 0.8 of the type's height is more than a space between words in justified
+  text and less than the gutter between columns, so the first lines of two columns, which
+  share a baseline, stay two lines. Columns set closer than that would be read across.
+- *Twice means in the same place.* Lines count as on one baseline when they are within 0.3
+  of the type's height of the first of them, not of each other in a chain, and text drawn
+  twice has to agree across the line as well as along it. A page of rows set closer than
+  their type is high lost half its words before that was so.
+
+A page that draws each of its lines in one go, which nearly every page does, is not touched
+by this.
+
+*Reading order* (`putInReadingOrder`, `ReadingOrder`). A file may draw its lines in any
+order: a page of text from the bottom up, the foot before the body, and text in columns
+line by line across the columns or with the right column first. The text and the search
+are of use only in the order the page is read in, so the lines are put in that order
+where the page shows what it is, from where the lines lie and nothing else. What is
+decided here:
+
+- *What is ordered.* The lines that run the way most of the page's text runs, cut into
+  segments wherever a line has a gap of an em or more, since a line drawn across two
+  columns is one line to begin with. Everything is worked out along and across that
+  direction, so a page set sideways is ordered like an upright one; vertical writing,
+  whose lines are columns read from the right, falls under the same rule but has not been
+  tried. Text at other angles (a stamp up the margin, the label of an axis) stays behind
+  the line it was drawn after.
+- *Columns are found by the white between them.* A band of white at least an em wide that
+  runs down through a part of the page, with text on both sides, may be the room between
+  two columns: then what is left of it is read before what is right of it, and each side
+  is looked at again by itself, which finds a third column, or a table inside a column.
+  The band with the fewest lines across it is tried first, the wider before the narrower.
+- *Lines across the band.* A title, an abstract, the caption of a wide figure and a page
+  number lie across the band. The rows they are in cut the page into parts above and below
+  them, which are read from the top down: the parts across as they are, the parts between
+  them column by column, each part judged by itself. A row at the very top or bottom of the
+  columns that stands more than twice the usual distance from them (a running head in two
+  pieces, a line of footnotes) is read before or after the columns, not as the first line
+  of one column and the first of the next. The last line of a caption or an abstract is
+  often too short to reach the band: a line alone in its row, straight under a line that
+  lies across, in the same type and starting where that one starts, is counted with it and
+  not as the first line of the column under it.
+- *Above a figure and under it.* A figure as wide as the page, halfway down it, has
+  columns above it and columns below it. They are read both columns above, then the
+  figure with its labels and caption, then both columns below, and that in whatever order
+  the file draws them: a file that draws the left column whole, past the figure, and then
+  the right one is read the same way. This is what the rule above gives, and it is the
+  owner's choice of the two readings there are; the other runs down each column past the
+  figure, and nothing in where the lines lie tells which a page means. A figure is known
+  to lie across the columns only by a line of it that does, which is nearly always its
+  caption.
+- *A few lines next to a figure.* Two lines of each column under a figure are too few to
+  be seen to be columns, and would be left as they are drawn. They are read as columns,
+  the left ones before the right ones, when each starts where the lines of its column on
+  the other side of the figure start (or up to 2.5 of the type's height in from there, as
+  the first line of a paragraph does), ends within the column, is in the column's type
+  (0.9 to 1.25 of its height, so a heading passes), has its row to itself on its side,
+  and one of them at least is a full line. Rows further from them than 2.5 of the type's
+  height are looked at by themselves, so the labels in the picture do not spoil it.
+- *The labels in a figure.* The numbers and names in a picture stand under the columns
+  with no line across the page between, and would be read as the last lines of the
+  columns. At the top and the bottom of columns, rows that stand apart from the rest by
+  more than twice the usual distance are taken off when half of them cannot be lines of
+  the columns by where they start and end, or have two pieces on one side; they are read
+  row by row, between the columns and the caption. Their type is not asked about here,
+  since footnotes are smaller than the text and are lines of their column. Labels nearer
+  to the text than that, or ones that start where its lines do, stay in the column they
+  stand in.
+- *What makes it columns: running text.* White between two things is also what a table
+  has, and a chart, and a list with its numbers out in front. Text in columns is told from
+  those by its lines being full: a line is full when the first word of the line under it
+  would not have fitted on it, as measured against the right edge of its side (the furthest
+  that two lines reach, so that one line sticking out does not make the others short). In
+  text set flush on both sides the full lines end at that edge to within 0.15 of the type's
+  height, which hardly anything else does: three such lines, and a third of all on the side,
+  make it running text. Text set ragged has nothing so plain, and the sentences in the cells
+  of a table can be full lines by chance, so there it takes five full lines and half of all.
+  In Chinese, Japanese and Korean, which are written without spaces, every character counts
+  as a word. Running text on one side of the band is enough, because a column of text may
+  stand beside a table or a figure, or beside the three last lines of the article; a side
+  must be more than one line high, though, so that a page number next to a running head
+  is no column.
+- *Labels are not a column.* What stands left of running text, is not running text itself
+  and stands line for line next to it (three in four of its lines on a baseline of the
+  other side, or half where there are fewer than eight) is the numbers of a list, the
+  terms of a glossary, the first cells of a table: read with what it stands next to, not
+  before it.
+- *Where it cannot tell, the page is left as it is drawn.* Drawing order is right for most
+  files, and a wrong guess is worse than none: sorting two columns by height that were not
+  seen to be columns would shuffle them into each other. So a part of the page with a band
+  of white through it that was not taken for columns (a table, a chart, labels beside their
+  text, two short blocks side by side, text of one long word to the line) stays in the
+  order it was drawn in. Only a part with no such band is one column and is read from the
+  top down, when it is running text or has one piece of text in at least four rows of
+  five; rows there are read from left to right, and a raised figure belongs to the row
+  it shares more than half its height with, not to the line above. A table is therefore
+  read by rows when it is drawn by rows and by columns when it is drawn by columns.
+- *Bounded.* A page of more than 20,000 segments is left as it is drawn. For the rest the
+  work is counted, and a page made to be slow keeps the drawing order for what is left
+  when the count runs out; parts are taken apart at most 48 deep, and 12 bands are tried
+  in each. On the sample book the whole of it adds less than a tenth of a millisecond to
+  a page.
+
+A page that is drawn in the order it is read in comes out as before. The text of every
+sample page from before there was a reading order is byte for byte what it was, but for
+one line: the turned page of `mkpdf tour` draws the label in its top-right corner last,
+and it is now read first.
+
+**Search** (`pdf/search`, with `pageText` in `pdf/text`). Search reads the text that
+extraction gives, so that what is found is what `text` prints, spaces and line breaks put
+back included. `pageText` is the extraction itself (`extractText` is its characters as
+UTF-8): the text character by character, each with the run and glyph of the display list it
+came from, and none for a space or line break that was put in. A hit is a stretch of those
+characters, and its place on the page is read off the glyphs at its two ends. So far the
+only user is `find` in script mode, which goes through every page and prints the hits. What
+is decided here:
+
+- *What counts as the same.* Both texts are folded before they are compared
+  (`foldForSearch`): capitals become small letters, the ligature characters (U+FB00 to
+  U+FB06, which a font without a map can name) become their letters, and every stretch of
+  spaces and line breaks becomes one space. The case table is written here and covers
+  Latin with its accented letters, Greek (the two small sigmas are one letter) and
+  Cyrillic, one character for one; `ß` does not find `SS`, and an accented letter does not
+  find the plain one.
+- *Anywhere in the text.* The needle is found inside words as well (`age` in `page`), as
+  find-as-you-type will want it. A hit starts no earlier than where the one before ended.
+- *Across a line break.* A space in the needle matches a line break on the page, so two
+  words are found where the line turns between them, and the hit then has a stretch on
+  each line. A word that the page divides with a hyphen at the end of a line is not put
+  together. The line that follows is the next one in reading order, also from the foot of
+  one column to the head of the next, however the page draws its lines; where the reading
+  order could not be told (see above), it is the line the page draws next.
+- *A short word with its letters apart.* Extraction takes letters set apart for a word only
+  from six letters on (five gaps alike), so a shorter one is single letters in the text:
+  `w o r d`. A needle without a space is therefore also looked for in that form, where
+  every letter stands by itself (nothing but a space or punctuation before the first and
+  after the last) and every space between them was put in for a gap and is no space
+  character of the file. The hit's text is what the page's text has, `w o r d`. Single
+  letters that are words of their own in a row (`x y`) are found by `xy` that way, which
+  does no harm.
+- *Where a hit is.* For each line it lies on: the text position of its first glyph, which
+  is what `glyphs` prints for that glyph, the way from there to where its last glyph's own
+  advance ends (the character and word spacing after that glyph is not part of it), and
+  the height of its type. That is a line along the baseline, at whatever angle the text
+  runs, and down the column in vertical writing. It is not yet a box: how far a
+  highlight should reach above and below the baseline is left to the work on highlights.
+- *What cannot be searched.* Text whose font does not say what its characters are is
+  U+FFFD in the page's text, and text in a font that is left out is not there at all;
+  `find` counts both and says so after the hits. Invisible text and text hidden by a clip
+  are found like any other, which is what a scanned page with its text laid under the
+  picture needs.
+- *Every page is read for every search.* Nothing of the text is kept between two
+  searches beyond the parsed pages the viewer keeps anyway: the 3000 pages of the sample
+  book take about two and a half seconds, most of it reading the pages.
 
 **Memory-mapped files.** If another program truncates the file while it is open, reading the
 mapping can crash the viewer. Evince and others share this; copying the file would cost the fast
@@ -836,6 +1015,43 @@ open.
   Ghostscript tries gets no ink from it, or too much; that such shapes are right is what the
   unit tests say. The three shapes of the first page with text across them or clipped by text
   are left out, since Ghostscript's letters are another font's.
+- `test_search` covers search: which glyph each character of the page's text came from
+  (the file's own spaces, the ones put back in, a code that stands for two letters); the
+  folding, letter by letter where the case table has its exceptions; and hits with their
+  place and length worked out by hand from Helvetica's widths, for a word in one operator,
+  across two, through `TJ` and `Tc`, in text turned a quarter turn, and over a line break.
+  Lines drawn in pieces out of order are checked as text and as hits: letters backwards,
+  halves swapped, words from right to left, a word set into a line afterwards, the same at
+  an angle, text drawn twice, and what must stay as drawn (text over text, pieces too far
+  apart, a raised figure, two columns). A word of four letters set apart is found, and
+  single letters that are no word are not.
+  `find` is run on files of several pages, on files with pages whose content is missing
+  and on one with a font that has no map.
+- `test_reading` covers the reading order. `tools/pdfwriter` sets a page of an article as a
+  list of lines in the order they are read in (`setArticle`: a running head in two pieces,
+  a title and an abstract across the page, sections in columns, a foot) and draws the
+  lines in any of five orders (`inDrawOrder`: as read, line by line across the columns,
+  from the bottom up, the last column first, shuffled); the text must be the same for all
+  five. That is tried for two columns set flush and ragged, three columns, columns with
+  nothing across them, a last column of three lines, one column, columns of words each
+  placed by itself with no space characters, and columns of Chinese. The other half is
+  what must stay as it is drawn: a numbered list with its numbers out in front, a table
+  drawn by rows and one drawn by columns, two blocks that give no sign of being columns
+  (the test fails when they are sorted by height), text up the margin. `find` is checked
+  to follow a sentence from the foot of one column to the head of the next on pages drawn
+  out of order. A page of 24,000 pieces and one of 6,000 lines in no order must come out
+  whole, and 300 pages of words put down by chance, at any place and angle and through
+  matrices with numbers too large to work with, must neither crash nor hang nor gain a
+  character (this is the test that showed the words lost to "drawn twice"). A page with a
+  figure across both columns is read both columns above it, the figure, both columns
+  below it in all five orders and when it is drawn down each column past the figure: set
+  flush and ragged, in three columns, with a caption whose last line is short, with
+  numbers in the picture, with two or three lines above or under the figure and with two
+  figures; `find` follows a sentence from the foot of the left column above the figure
+  to the head of the right one, and finds none from there to under the figure. `ctest`
+  also reads `mkpdf columns`, whose first five pages are one page in the five orders and
+  whose last two are the page with a figure, drawn across the columns and with each
+  column whole.
 - `cmake -S . -B build/asan -G Ninja -DMINIPDF_SANITIZE=ON` builds everything with
   AddressSanitizer and UndefinedBehaviorSanitizer; the tests should pass there too.
 - `test_viewer` checks the column as numbers and as pixels: where each page, edge and gap
@@ -875,7 +1091,12 @@ open.
 - **Font programs**: TrueType programs are drawn from. CFF and Type 1 programs will give the
   same `Outline`, with the cubic curves that paths already use, and a number like
   `TrueType::id` for the cache key; nothing else in the renderer changes.
-- **Search and selection**: glyph positions and characters are already in the display list.
+- **Search and selection**: `pageText` ties every character of a page's text to its glyph
+  in the display list, and `findText` gives the hits of one page with a line along the
+  baseline for each. Search in the window needs the hits kept for the pages in view,
+  drawn over the tiles as highlights (a box around each line of a hit), and a place to
+  type; selection is the same map read the other way, from a point on the page to a
+  character.
 - **More zoom**: `Viewer::pageSize` gives a page its scale: fitted to the width, fitted to
   the page, or stepped. Actual size, a scale typed in, and zooming about the mouse (Ctrl
   and the wheel) are other ways to set the stepped scale; `zoomBy` already keeps a point

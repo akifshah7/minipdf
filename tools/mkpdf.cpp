@@ -33,6 +33,14 @@ const char* const kUsage =
     "                           a rotated page with a crop box, and an A4 page\n"
     "  mkpdf [OPTIONS] book N OUT.pdf\n"
     "                           N pages of running text\n"
+    "  mkpdf [OPTIONS] columns OUT.pdf\n"
+    "                           ten pages of an article set in columns, to try the\n"
+    "                           reading order on: the same page drawn as it is read, line\n"
+    "                           by line across the columns, from the bottom up, with the\n"
+    "                           right column first and with its lines in no order; then\n"
+    "                           set ragged, in three columns, with a short last column,\n"
+    "                           and with a figure across both columns halfway down, drawn\n"
+    "                           across the columns and with each column whole\n"
     "  mkpdf [OPTIONS] text OUT.pdf\n"
     "                           one page of everything text can do: character and word\n"
     "                           spacing, scaling, rise, kerning, the eight render modes,\n"
@@ -275,6 +283,101 @@ void book(Writer& w, int pages) {
             y = p.paragraph(72, y, 468, 14, filler(n + i, 5)) - 9;
         }
         p.font("Helvetica", 9).textCentered(306, 40, std::to_string(n));
+    }
+}
+
+// An article in columns, a page for each order a file may draw its lines in.
+// Pages 1 to 5 are the same page: their text has to come out the same,
+// whatever the order, but for the head and the foot, which say which page
+// it is. Pages 6 to 9 are other settings, each drawn across the columns,
+// which is the order that says least about them. Pages 9 and 10 have a
+// figure as wide as the page halfway down: both columns above it are read
+// first, then the figure, then both columns under it. Page 10 is page 9
+// drawn with each column whole, past the figure, and the figure last.
+void columnsSample(Writer& w) {
+    using pdfwriter::Article;
+    using pdfwriter::DrawOrder;
+    using pdfwriter::Line;
+    w.setInfo("Text in columns", "mkpdf");
+    static const char* const headings[] = {"1 Introduction", "2 Columns", "3 Lines and Words", "4 Method",
+                                           "5 Results",      "6 Discussion", "7 Related Work",   "8 Conclusion"};
+    struct Spec {
+        int columns;
+        bool flush;
+        int lastColumnLines;   // so many lines in the last column, or -1 for as many as fit
+        DrawOrder order;
+        const char* how;
+        bool figure = false;
+    };
+    const Spec specs[] = {
+        {2, true, -1, DrawOrder::AsRead, "This page is drawn in the order it is read in."},
+        {2, true, -1, DrawOrder::AcrossColumns, "This page is drawn line by line across both columns."},
+        {2, true, -1, DrawOrder::BottomUp, "This page is drawn from its last line to its first."},
+        {2, true, -1, DrawOrder::LastColumnFirst, "This page is drawn with the right column first and the title last."},
+        {2, true, -1, DrawOrder::Shuffled, "This page is drawn with its lines in no order at all."},
+        {2, false, -1, DrawOrder::AcrossColumns, "This page is set ragged and drawn line by line across both columns."},
+        {3, true, -1, DrawOrder::AcrossColumns, "This page is in three columns and drawn line by line across them."},
+        {2, true, 3, DrawOrder::AcrossColumns, "This page ends three lines into its last column and is drawn across both."},
+        {2, true, -1, DrawOrder::AcrossColumns, "This page has a figure across both columns and is drawn line by line across them.", true},
+        {2, true, -1, DrawOrder::LastColumnFirst, "This page has a figure across both columns and is drawn with each column whole.", true},
+    };
+    int number = 0;
+    for (const Spec& spec : specs) {
+        Page& p = w.addPage();
+        Article a;
+        a.head = "minipdf sample: text in columns";
+        a.headRight = "page " + std::to_string(++number);
+        a.title = "Reading a Page in the Order It Is Meant";
+        a.authors = "A. Writer, B. Reader and C. Viewer";
+        a.abstract = filler(3, 6);
+        a.columns = spec.columns;
+        a.flush = spec.flush;
+        a.foot = spec.how;
+        for (int s = 0; s < 8; ++s) {
+            Article::Section section;
+            section.heading = headings[s];
+            for (int k = 0; k < 3; ++k) section.paragraphs.push_back(filler(s * 5 + k + 1, 4 + (s + k) % 3));
+            a.sections.push_back(section);
+        }
+        if (spec.figure) {
+            a.figureTop = 440;
+            a.figureHeight = 96;
+            a.panelLeft = "(a) as this page is read";
+            a.panelRight = "(b) down each column";
+            a.caption = "Figure 1. Two ways through a page in two columns. The text is read in both columns above the figure, "
+                        "then this caption, and then in both columns under the figure, whatever order the file draws "
+                        "its lines in.";
+            // The picture: a page in each half, with the way through it.
+            const double width = (Article::kRight - Article::kLeft - Article::kGutter) / 2, y0 = a.figureTop - a.figureHeight;
+            std::string picture = "q 0.6 w 0.45 G ";
+            for (int half = 0; half < 2; ++half) {
+                const double x0 = Article::kLeft + half * (width + Article::kGutter) + width / 2 - 36;
+                picture += num(x0) + " " + num(y0) + " 72 " + num(a.figureHeight) + " re S ";
+                picture += num(x0 + 6) + " " + num(y0 + 40) + " 60 16 re S ";
+                const double xs[] = {x0 + 20, x0 + 52}, top = y0 + a.figureHeight - 8, mid[] = {y0 + 62, y0 + 34}, low = y0 + 8;
+                picture += "q 1.2 w 0.16 0.38 0.75 RG ";
+                if (half == 0) {
+                    picture += num(xs[0]) + " " + num(top) + " m " + num(xs[0]) + " " + num(mid[0]) + " l " + num(xs[1]) + " " + num(top) +
+                               " l " + num(xs[1]) + " " + num(mid[0]) + " l " + num(xs[0]) + " " + num(mid[1]) + " l " + num(xs[0]) + " " +
+                               num(low) + " l " + num(xs[1]) + " " + num(mid[1]) + " l " + num(xs[1]) + " " + num(low) + " l S ";
+                } else {
+                    picture += num(xs[0]) + " " + num(top) + " m " + num(xs[0]) + " " + num(low) + " l " + num(xs[1]) + " " + num(top) +
+                               " l " + num(xs[1]) + " " + num(low) + " l S ";
+                }
+                picture += "Q ";
+            }
+            p.raw(picture + "Q");
+        }
+        std::vector<Line> lines = pdfwriter::setArticle(p, a);
+        if (spec.lastColumnLines >= 0) {
+            int inLast = 0;
+            std::vector<Line> kept;
+            for (const Line& l : lines) {
+                if (l.column != spec.columns || inLast++ < spec.lastColumnLines) kept.push_back(l);
+            }
+            lines = kept;
+        }
+        for (const Line& l : pdfwriter::inDrawOrder(lines, spec.order)) p.line(l);
     }
 }
 
@@ -2395,6 +2498,8 @@ int main(int argc, char** argv) {
             tour(w);
         } else if (kind == "glyphs" && args.size() == 2) {
             glyphs(w);
+        } else if (kind == "columns" && args.size() == 2) {
+            columnsSample(w);
         } else if (kind == "text" && args.size() == 2) {
             textSample(w);
         } else if (kind == "composite" && args.size() == 2) {

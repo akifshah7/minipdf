@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 
@@ -311,6 +312,40 @@ double Page::paragraph(double x, double y, double width, double leading, const s
     return y;
 }
 
+std::vector<std::string> Page::wrap(const std::string& s, double width, double firstIndent) const {
+    std::vector<std::string> lines;
+    std::string line, word;
+    auto addWord = [&] {
+        if (word.empty()) return;
+        const std::string candidate = line.empty() ? word : line + " " + word;
+        if (!line.empty() && textWidth(candidate) > width - (lines.empty() ? firstIndent : 0)) {
+            lines.push_back(line);
+            line = word;
+        } else {
+            line = candidate;
+        }
+        word.clear();
+    };
+    for (char c : s) {
+        if (c == ' ' || c == '\n') addWord();
+        else word += c;
+    }
+    addWord();
+    if (!line.empty()) lines.push_back(line);
+    return lines;
+}
+
+Page& Page::line(const Line& l) {
+    font(l.font, l.size);
+    const long spaces = std::count(l.text.begin(), l.text.end(), ' ');
+    if (l.flushTo <= 0 || spaces == 0) return text(l.x, l.y, l.text);
+    // Word spacing is part of the text state and outlives the text object,
+    // so it is set back afterwards.
+    const double extra = (l.flushTo - l.x - textWidth(l.text)) / static_cast<double>(spaces);
+    content_ += setup() + num(extra) + " Tw " + num(l.x) + " " + num(l.y) + " Td " + literal(l.text) + " Tj 0 Tw ET\n";
+    return *this;
+}
+
 Page& Page::raw(const std::string& operators) {
     content_ += operators;
     if (operators.empty() || operators.back() != '\n') content_ += '\n';
@@ -551,6 +586,163 @@ bool Writer::save(const std::string& path) const {
     if (!f) return false;
     const bool ok = std::fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
     return std::fclose(f) == 0 && ok;
+}
+
+std::vector<Line> setArticle(Page& page, const Article& a) {
+    const double left = Article::kLeft, right = Article::kRight, gutter = Article::kGutter, bottom = 84;
+    const int columns = std::max(1, a.columns);
+    const double width = (right - left - gutter * (columns - 1)) / columns;
+    std::vector<Line> lines;
+    auto add = [&](const char* font, double size, double x, double y, const std::string& text, double flushTo, int column) {
+        Line l;
+        l.font = font;
+        l.size = size;
+        l.x = x;
+        l.y = y;
+        l.text = text;
+        l.flushTo = flushTo;
+        l.column = column;
+        lines.push_back(l);
+    };
+
+    double y = 750;
+    if (!a.head.empty()) add("Helvetica", 8, left, y, a.head, 0, 0);
+    if (!a.headRight.empty()) {
+        page.font("Helvetica", 8);
+        add("Helvetica", 8, right - page.textWidth(a.headRight), y, a.headRight, 0, 0);
+    }
+    y = 716;
+    if (!a.title.empty()) {
+        page.font("Helvetica-Bold", 18);
+        add("Helvetica-Bold", 18, (left + right) / 2 - page.textWidth(a.title) / 2, y, a.title, 0, 0);
+        y -= 18;
+    }
+    if (!a.authors.empty()) {
+        page.font("Helvetica", 10);
+        add("Helvetica", 10, (left + right) / 2 - page.textWidth(a.authors) / 2, y, a.authors, 0, 0);
+        y -= 24;
+    }
+    if (!a.abstract.empty()) {
+        const double inset = 36;
+        page.font("Times-Italic", a.size);
+        const std::vector<std::string> abstract = page.wrap(a.abstract, right - left - 2 * inset);
+        for (size_t i = 0; i < abstract.size(); ++i) {
+            add("Times-Italic", a.size, left + inset, y, abstract[i], a.flush && i + 1 < abstract.size() ? right - inset : 0, 0);
+            y -= a.leading;
+        }
+        y -= 12;
+    }
+
+    // The columns: each section a heading and its paragraphs, the first
+    // line of a paragraph set in a little. The space around headings keeps
+    // the columns from standing line for line next to each other.
+    const double top = y, indent = 10;
+
+    // The figure: its labels and caption are set now and added where the
+    // text reaches it. The text is set in columns above the figure, down to
+    // `figureTop`, and then anew in columns under the caption, as it is
+    // read: both columns above, the figure, both columns below.
+    std::vector<Line> figure;
+    struct Band {
+        double top, bottom;
+    };
+    std::vector<Band> bands;
+    if (a.figureTop > 0) {
+        std::swap(figure, lines);
+        double fy = a.figureTop - a.figureHeight - 12;
+        page.font("Helvetica", 8);
+        if (!a.panelLeft.empty()) add("Helvetica", 8, left + width / 2 - page.textWidth(a.panelLeft) / 2, fy, a.panelLeft, 0, 0);
+        if (!a.panelRight.empty()) add("Helvetica", 8, right - width / 2 - page.textWidth(a.panelRight) / 2, fy, a.panelRight, 0, 0);
+        if (!a.panelLeft.empty() || !a.panelRight.empty()) fy -= 16;
+        page.font("Helvetica", 9);
+        const std::vector<std::string> caption = page.wrap(a.caption, right - left);
+        for (size_t i = 0; i < caption.size(); ++i) {
+            add("Helvetica", 9, left, fy, caption[i], a.flush && i + 1 < caption.size() ? right : 0, 0);
+            fy -= 11;
+        }
+        std::swap(figure, lines);
+        if (top >= a.figureTop + 6) bands.push_back({top, a.figureTop + 6});
+        if (fy - 12 >= bottom) bands.push_back({fy - 12, bottom});
+    } else {
+        bands.push_back({top, bottom});
+    }
+    bool figureSet = a.figureTop <= 0;
+    auto setFigure = [&] {
+        if (!figureSet) lines.insert(lines.end(), figure.begin(), figure.end());
+        figureSet = true;
+    };
+
+    size_t band = 0;
+    int column = 0;
+    double x = left;
+    bool full = bands.empty();
+    if (!full && bands[0].top < top) setFigure();   // the figure stands above all the columns
+    if (!full) y = bands[0].top;
+    auto step = [&](double by) {
+        y -= by;
+        if (y >= bands[band].bottom) return;
+        x += width + gutter;
+        if (++column >= columns) {
+            if (++band >= bands.size()) {
+                full = true;
+                return;
+            }
+            setFigure();
+            column = 0;
+            x = left;
+        }
+        y = bands[band].top;
+    };
+    for (const Article::Section& section : a.sections) {
+        if (full) break;
+        if (!section.heading.empty()) {
+            if (y < bands[band].top) step(7);
+            if (full) break;
+            add("Helvetica-Bold", a.size + 0.5, x, y, section.heading, 0, column + 1);
+            step(a.leading + 3);
+        }
+        for (const std::string& paragraph : section.paragraphs) {
+            page.font("Times-Roman", a.size);
+            const std::vector<std::string> wrapped = page.wrap(paragraph, width, indent);
+            for (size_t i = 0; i < wrapped.size() && !full; ++i) {
+                add("Times-Roman", a.size, i == 0 ? x + indent : x, y, wrapped[i], a.flush && i + 1 < wrapped.size() ? x + width : 0,
+                    column + 1);
+                step(a.leading);
+            }
+        }
+    }
+
+    setFigure();
+    if (!a.foot.empty()) {
+        page.font("Helvetica", 9);
+        add("Helvetica", 9, (left + right) / 2 - page.textWidth(a.foot) / 2, 48, a.foot, 0, 0);
+    }
+    return lines;
+}
+
+std::vector<Line> inDrawOrder(std::vector<Line> lines, DrawOrder order) {
+    switch (order) {
+        case DrawOrder::AsRead:
+            break;
+        case DrawOrder::AcrossColumns:
+            std::stable_sort(lines.begin(), lines.end(), [](const Line& a, const Line& b) { return a.y > b.y; });
+            break;
+        case DrawOrder::BottomUp:
+            std::reverse(lines.begin(), lines.end());
+            break;
+        case DrawOrder::LastColumnFirst:
+            std::stable_sort(lines.begin(), lines.end(), [](const Line& a, const Line& b) { return a.column > b.column; });
+            break;
+        case DrawOrder::Shuffled: {
+            uint32_t state = 12345;
+            for (size_t i = lines.size(); i > 1; --i) {
+                state = state * 1664525u + 1013904223u;
+                std::swap(lines[i - 1], lines[(state >> 8) % i]);
+            }
+            break;
+        }
+    }
+    return lines;
 }
 
 }  // namespace pdfwriter

@@ -36,6 +36,15 @@ bool printFontProgram(Viewer& viewer, int pageIndex, const std::string& name, st
 bool printOutlines(Viewer& viewer, int pageIndex, const std::string& name, int glyph, std::ostream& out,
                    std::string* error);
 
+// Every place in the document where its text has `word`, whichever case its
+// letters are in: one line for each with the page, where on it the hit
+// starts (as `glyphs` gives the place of a glyph), how far it runs along its
+// line, the height of its type, and the text as the page has it. Then how
+// many there are, and what text could not be searched. False, with the
+// reason, when a page cannot be shown and so was not searched; the hits on
+// the other pages are printed all the same.
+bool printHits(Viewer& viewer, const std::string& word, std::ostream& out, std::string* error);
+
 // How long opening the file took, and how long reading and drawing one page takes.
 void printTiming(Viewer& viewer, int pageIndex, std::ostream& out);
 

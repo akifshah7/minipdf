@@ -107,6 +107,21 @@ struct CompositeFont {
 
 class Writer;
 
+// A line of text with its place on the page, set before it is drawn, so that
+// a page can draw its lines in another order than they are read in.
+struct Line {
+    std::string font = "Times-Roman";  // one of the 14 standard fonts
+    double size = 10;
+    double x = 0, y = 0;               // where it starts, in points from the bottom-left
+    std::string text;
+    // When greater than 0, the spaces between its words are widened so that
+    // it ends at this x: one line of text set flush on both sides.
+    double flushTo = 0;
+    // Which column of the page it is in, counted from 1, or 0 for what lies
+    // across the columns or apart from them.
+    int column = 0;
+};
+
 // One page being written. Coordinates are in points from the bottom-left.
 class Page {
 public:
@@ -125,6 +140,11 @@ public:
     // Lines of at most `width`, `leading` apart, starting at (x, y). Returns
     // the y of the line after the last.
     double paragraph(double x, double y, double width, double leading, const std::string& s);
+    // The text cut into lines of at most `width` in the current font, the
+    // first of them shorter by `firstIndent`.
+    std::vector<std::string> wrap(const std::string& s, double width, double firstIndent = 0) const;
+    // Draws a line that was set beforehand, in its own font.
+    Page& line(const Line& l);
     Page& raw(const std::string& operators);
     Page& rotate(int degrees);
     Page& cropBox(double x0, double y0, double x1, double y1);
@@ -226,5 +246,49 @@ private:
     std::vector<Extra> extras_;
     std::string title_, author_;
 };
+
+// A page of an article, to try the reading order on: a running head in two
+// pieces, a title, authors and an abstract across the page, sections of text
+// in columns, and a foot. A figure as wide as the page may stand in the
+// columns: the text is then set in columns above it and anew in columns
+// under it.
+struct Article {
+    // The text lies between these, and the columns are this far apart.
+    static constexpr double kLeft = 54, kRight = 558, kGutter = 18;
+    std::string head, headRight;   // left and right at the top
+    std::string title, authors, abstract;
+    struct Section {
+        std::string heading;
+        std::vector<std::string> paragraphs;
+    };
+    std::vector<Section> sections;
+    int columns = 2;
+    bool flush = true;             // set flush on both sides, or ragged on the right
+    std::string foot;              // centred under the columns
+    double size = 10, leading = 12;
+    // A figure across all columns: room for a picture from `figureTop` down
+    // (0 for no figure), under it a label for each of its two halves and
+    // then the caption, set across the page. Only the text is set here; the
+    // picture is the caller's to draw.
+    double figureTop = 0, figureHeight = 0;
+    std::string panelLeft, panelRight, caption;
+};
+
+// The lines of such a page in the order they are read in, each with its
+// place: the head, the title, authors and abstract, the columns one after
+// the other, the foot. With a figure it is the columns above the figure,
+// its labels and caption, the columns under it. Text that does not fit in
+// the columns is left out. `page` is only asked how wide text is.
+std::vector<Line> setArticle(Page& page, const Article& article);
+
+// The orders a page can draw its lines in.
+enum class DrawOrder {
+    AsRead,
+    AcrossColumns,     // from the top down, each row from left to right through all columns
+    BottomUp,          // the reverse of the order it is read in
+    LastColumnFirst,   // the columns from the last to the first, then what lies across them
+    Shuffled           // in no order at all (always the same one)
+};
+std::vector<Line> inDrawOrder(std::vector<Line> lines, DrawOrder order);
 
 }  // namespace pdfwriter

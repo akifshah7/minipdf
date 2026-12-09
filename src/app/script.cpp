@@ -6,6 +6,8 @@
 #include <vector>
 
 #include "app/report.h"
+#include "base/utf8.h"
+#include "pdf/search.h"
 #include "pdf/text.h"
 
 namespace minipdf {
@@ -30,9 +32,15 @@ const char* const kScriptHelp =
     "  screenshot FILE    save the whole window\n"
     "  info               print what was read from the file as a whole\n"
     "  dump               print what was read from the current page\n"
-    "  text               print the text of the current page\n"
+    "  text               print the text of the current page, in the order it is\n"
+    "                     read in\n"
     "  glyphs             print every glyph of the current page: where it starts,\n"
     "                     how far it advances, its size, font, code and text\n"
+    "  find WORD          print every place in the document whose text has WORD,\n"
+    "                     whichever case its letters are in: the page, where on\n"
+    "                     it the hit starts, how long it is, the size of its type\n"
+    "                     and its text. Several words in quotes are found across\n"
+    "                     a line break as well\n"
     "  font NAME          print what was read from the program a font of the page\n"
     "                     embeds: its tables, its code maps and the glyph of each\n"
     "                     code. NAME is the font's name in `dump`, such as F1\n"
@@ -245,6 +253,13 @@ bool runScript(Session& session, const std::string& script, std::ostream& out, s
         } else if (name == "glyphs") {
             if (pageFailed()) return false;
             printPageGlyphs(viewer, viewer.currentPage(), out);
+        } else if (name == "find") {
+            if (args != 1 || pdf::foldForSearch(decodeUtf8(words[1])).empty()) return wrongArguments("find WORD");
+            std::string why;
+            if (!printHits(viewer, words[1], out, &why)) {
+                out.flush();
+                return fail(why);
+            }
         } else if (name == "font") {
             if (args != 1) return wrongArguments("font NAME");
             if (pageFailed()) return false;
