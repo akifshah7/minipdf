@@ -3,6 +3,7 @@
 #include <SDL.h>
 
 #include <algorithm>
+#include <cmath>
 
 namespace minipdf {
 
@@ -28,8 +29,11 @@ bool Window::create(std::string* error) {
     int height = std::clamp(static_cast<int>(screen.h * 0.9), 240, 1200);
     int width = 800;
     if (viewer_.hasDocument()) {
+        // As high as the first page inside its margins and as wide as the
+        // widest, at one scale: fitted to that width, the first page has
+        // the window to itself.
         const pdf::Document::Page& page = viewer_.document().page(viewer_.currentPage());
-        width = static_cast<int>(height * page.shownWidth() / page.shownHeight()) + 24;
+        width = static_cast<int>((height - 24) * viewer_.widestPage() / page.shownHeight()) + 24;
     } else if (!viewer_.openProblem().empty()) {
         // Only a notice to show: a window the size of a dialog.
         width = 680;
@@ -80,14 +84,47 @@ void Window::present() {
     }
 }
 
-Command Window::commandForKey(int keycode, bool shift) {
+Command Window::commandForKey(int keycode, bool shift, bool ctrl) {
+    if (ctrl) {
+        switch (keycode) {
+            // Ctrl and the key that has the plus on it, with or without Shift.
+            case SDLK_PLUS: case SDLK_EQUALS: case SDLK_KP_PLUS:
+                return Command::ZoomIn;
+            case SDLK_MINUS: case SDLK_KP_MINUS:
+                return Command::ZoomOut;
+            case SDLK_0: case SDLK_KP_0:
+                return Command::FitWidth;
+            default:
+                break;
+        }
+    }
     switch (keycode) {
-        case SDLK_RIGHT: case SDLK_DOWN: case SDLK_PAGEDOWN: case SDLK_n: case SDLK_j:
-            return Command::NextPage;
+        case SDLK_DOWN: case SDLK_j:
+            return Command::ScrollDown;
+        case SDLK_UP: case SDLK_k:
+            return Command::ScrollUp;
+        case SDLK_PAGEDOWN:
+            return Command::ScreenDown;
         case SDLK_SPACE:
-            return shift ? Command::PreviousPage : Command::NextPage;
-        case SDLK_LEFT: case SDLK_UP: case SDLK_PAGEUP: case SDLK_BACKSPACE: case SDLK_p: case SDLK_k:
+            return shift ? Command::ScreenUp : Command::ScreenDown;
+        case SDLK_PAGEUP: case SDLK_BACKSPACE:
+            return Command::ScreenUp;
+        case SDLK_n:
+            return Command::NextPage;
+        case SDLK_p:
             return Command::PreviousPage;
+        case SDLK_RIGHT:
+            return Command::Right;
+        case SDLK_LEFT:
+            return Command::Left;
+        case SDLK_l:
+            return Command::PanRight;
+        case SDLK_h:
+            return Command::PanLeft;
+        case SDLK_w:
+            return Command::FitWidth;
+        case SDLK_f:
+            return Command::FitPage;
         case SDLK_HOME:
             return Command::FirstPage;
         case SDLK_END:
@@ -105,14 +142,31 @@ void Window::handle(const SDL_Event& event) {
             quit_ = true;
             break;
         case SDL_KEYDOWN:
-            if (!viewer_.run(commandForKey(event.key.keysym.sym, (event.key.keysym.mod & KMOD_SHIFT) != 0))) {
+            if (!viewer_.run(commandForKey(event.key.keysym.sym, (event.key.keysym.mod & KMOD_SHIFT) != 0,
+                                           (event.key.keysym.mod & KMOD_CTRL) != 0))) {
                 quit_ = true;
             }
             break;
-        case SDL_MOUSEWHEEL:
-            if (event.wheel.y < 0) viewer_.run(Command::NextPage);
-            else if (event.wheel.y > 0) viewer_.run(Command::PreviousPage);
+        case SDL_MOUSEWHEEL: {
+            // A touchpad sends parts of a notch, and both ways at once; what
+            // is less than a pixel is kept for the next event. With Shift
+            // held, a wheel that only turns one way scrolls sideways.
+            const double notch = 3 * viewer_.scrollStep();
+            double down = -static_cast<double>(event.wheel.preciseY) * notch;
+            double across = static_cast<double>(event.wheel.preciseX) * notch;
+            if (SDL_GetModState() & KMOD_SHIFT) {
+                across += down;
+                down = 0;
+            }
+            wheel_ += down;
+            wheelX_ += across;
+            const double wholeDown = std::trunc(wheel_), wholeAcross = std::trunc(wheelX_);
+            wheel_ -= wholeDown;
+            wheelX_ -= wholeAcross;
+            viewer_.scrollBy(static_cast<long long>(wholeDown));
+            viewer_.scrollSideways(static_cast<long long>(wholeAcross));
             break;
+        }
         case SDL_WINDOWEVENT:
             if (event.window.event == SDL_WINDOWEVENT_EXPOSED || event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
                 exposed_ = true;

@@ -5,7 +5,8 @@ is SDL2, for the window.
 
 So far it opens PDF files, plain or compressed (Flate, LZW, ASCII85, ASCIIHex and RunLength
 streams, object streams, cross-reference streams), shows their text at the
-positions the file gives, and turns pages. Text is complete for simple fonts: spacing, scaling,
+positions the file gives, and scrolls through their pages, which lie one under the other in
+the window. Text is complete for simple fonts: spacing, scaling,
 rise and kerning, the eight render modes, the 14 standard fonts with their real widths, the
 Latin encodings, `/Differences` and `/ToUnicode` maps. Composite fonts, which most files use
 now, are read with `/Identity-H`, `/Identity-V` or a CMap of the file's own: codes of one to
@@ -48,14 +49,39 @@ packed with:
     ./build/mkpdf --filters a85,flate:png tour scratch/chain.pdf   # also: lzw:tiff, lzw:late
     ./build/minipdf --no-window scratch/chain.pdf -e "dump; text"
 
+The window scrolls through the whole document: the pages lie one under the other with a
+small gap between them, and the title names the page that has most of itself in view. A file
+opens fitted to the width: all pages have one scale, the one at which the widest page of the
+document fills the window across, so a wider window gives larger pages, which you scroll
+down through. F fits each page whole into the window instead, and W goes back.
+
+![The window scrolled to where one page ends and the next begins](docs/viewer/scrolling.png)
+
 | Keys | |
 | --- | --- |
-| Right, Down, PageDown, Space, N, J | next page |
-| Left, Up, PageUp, Backspace, P, K, Shift+Space | previous page |
+| Mouse wheel; Down, J and Up, K | scroll a few lines |
+| PageDown, Space | scroll down a windowful |
+| PageUp, Backspace, Shift+Space | scroll up a windowful |
+| N and P | next and previous page: its top at the top of the window |
+| Right and Left | the same; zoomed in, they scroll sideways |
 | Home, End | first and last page |
+| Ctrl+Plus, Ctrl+Minus | zoom in and out a step, about the middle of the window |
+| W, Ctrl+0 | fit width: every page at the scale at which the widest fills the window across |
+| F | fit page: each page as large as fits in the window whole |
+| L and H; the wheel with Shift, or turned sideways | scroll sideways, where the pages are wider than the window |
 | Q, Escape | quit |
 
-The mouse wheel also turns pages.
+A windowful keeps a few lines of what was in the window. Where a page fills the window, as
+it does when the window opens, it is one page exactly.
+
+![A wide window: the page fitted to the width, and fitted whole](docs/viewer/fit-width-and-fit-page.png)
+
+Ctrl+Plus makes the pages a fifth larger and Ctrl+Minus a fifth smaller (the plus may be
+the = key or the keypad's). Whatever is in the middle of the window stays in the middle,
+and as many steps out as in lead back to exactly where you were. Below, the same window
+before and after two steps in:
+
+![The window before and after zooming in two steps](docs/viewer/zoom-steps.png)
 
 ## Text
 
@@ -237,7 +263,16 @@ A script runs commands against the same viewer and window that the keyboard driv
 `info` prints what was read from the file, `dump` what was read from the current page (fonts,
 every text run with its position, every filled shape and line, and what was not drawn), `text` the page's text, `glyphs`
 every glyph with its place, advance, font, code and text, `font` and `outlines` what was read
-from a font program the file embeds. `save` writes the page as PNG or PPM. `--no-window` needs no display. `./build/minipdf --help` lists all
+from a font program the file embeds. `save` writes the whole page as PNG or PPM, at the size
+the window shows it or at a given DPI. `scroll N` moves
+the window N pixels down the document, or up when N is negative, `zoom page`, `zoom
+width`, `zoom in` and `zoom out` change the zoom, and `key Down`, `key PageDown` or `key
+Ctrl+Plus` does what the key does; `screenshot` then saves the window as it is scrolled, and
+the current page is the one most in view:
+
+    ./build/minipdf --no-window scratch/tour.pdf -e "resize 520 660; scroll 450; screenshot scratch/window.png; text"
+
+`--no-window` needs no display. `./build/minipdf --help` lists all
 commands. Without a real screen, run the window under `xvfb-run -a`.
 
 ## Damaged files

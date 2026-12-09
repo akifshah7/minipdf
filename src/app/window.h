@@ -9,8 +9,8 @@ union SDL_Event;
 
 namespace minipdf {
 
-// The SDL window: it turns key, wheel and window events into viewer commands
-// and copies the viewer's frame to the screen. All drawing is done by the
+// The SDL window: it turns key and window events into viewer commands, the
+// mouse wheel into scrolling, and copies the viewer's frame to the screen. All drawing is done by the
 // viewer; nothing here knows about PDF.
 class Window {
 public:
@@ -36,8 +36,8 @@ public:
     // Copies what the window currently holds.
     bool screenshot(Pixmap& out, std::string* error);
 
-    // The command bound to a key (an SDL keycode).
-    static Command commandForKey(int keycode, bool shift);
+    // The command bound to a key (an SDL keycode), with Shift or Ctrl held.
+    static Command commandForKey(int keycode, bool shift, bool ctrl = false);
 
 private:
     void handle(const SDL_Event& event);
@@ -47,6 +47,8 @@ private:
     bool sdlStarted_ = false;
     bool quit_ = false;
     bool exposed_ = true;  // the screen needs the frame again
+    double wheel_ = 0;     // scrolling asked for by the wheel and not done yet, in pixels:
+    double wheelX_ = 0;    // down, and sideways
     std::string title_;
 };
 

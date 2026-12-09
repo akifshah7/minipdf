@@ -3,7 +3,7 @@
 minipdf is a PDF viewer whose parser, decompression, fonts and drawing are all written here.
 The only library is SDL2, and only for the window. (The tests also compare the decompression
 with zlib where it is installed; see Testing.) The aim is a viewer that opens a large manual
-at once and turns pages faster than a key repeats.
+at once and scrolls through it faster than a key repeats.
 
 ## How a page gets to the screen
 
@@ -25,10 +25,11 @@ at once and turns pages faster than a key repeats.
    added as a further item kind in that order.
 5. **Renderer** (`src/render`): draws a display list onto a `Pixmap` through a page-to-pixel
    matrix that carries zoom, page rotation and the crop box.
-6. **Viewer** (`src/view/viewer`): the current document, page and window size, and the picture
-   that should be on screen. It knows nothing about SDL.
-7. **Window** (`src/app/window`): turns SDL events into viewer commands and copies the viewer's
-   frame to the screen. The **script mode** (`src/app/script`) drives the same `Viewer` and
+6. **Viewer** (`src/view/viewer`): the document, where its pages lie under one another, how far
+   the window is scrolled down them and the window's size, and from these the picture that
+   should be on screen. It knows nothing about SDL.
+7. **Window** (`src/app/window`): turns SDL events into viewer commands and scrolling, and copies
+   the viewer's frame to the screen. The **script mode** (`src/app/script`) drives the same `Viewer` and
    `Window`, so what a script saves is what a person would see.
 
 ## Source layout
@@ -213,10 +214,132 @@ the program's number and the glyph's number take the place of the first three. T
 pages are mostly drawn by copying cached glyphs: a page of text takes about 1-2 ms once the cache
 is warm. Glyphs larger than 256 px are drawn directly, clipped to the page.
 
-**Viewer and paging.** The viewer keeps the parsed content of nearby pages and the last few page
-pictures. The window sleeps in `SDL_WaitEvent` when idle and uses idle time to prepare the next
-and previous page, so turning the page is a copy. All pending input is handled before drawing, so
-holding a key skips pages instead of queueing them. Drawing happens on the main thread for now.
+**Viewer and scrolling.** The pages lie one under the other in a column: a margin of 12 pixels,
+the first page, 16 pixels of background, the next page, and so on to a margin under the last.
+The window shows the part of the column it is scrolled to, and the scroll position is the
+number of pixels of the column above the window's top. A column shorter than the window is
+centred in it and does not scroll. The column is as wide as its widest page and a margin
+either side, with each page centred in it; it is wider than the window only after zooming
+in, and then has a scroll position sideways as well. What is decided here:
+
+- *Two ways to fit, and no page wider than the window in either* (`Zoom`). *Fit width*, which
+  is how a file opens, has one scale for the whole document: the one at which its widest
+  page is as wide as the window less the margins. Wide windows then show large pages,
+  taller than the window, that are scrolled down through; a narrower page is centred and
+  does not fill the window across, which is what one scale means. The scale depends on the
+  window's width alone, so a window that is only made higher shows more of the same
+  pictures. The widest page is found when the file is opened; it is the shown width that
+  counts, after rotation and `/UserUnit`. *Fit page* fits each page by itself, as when the
+  window showed one page at a time: no page is taller than the window either, and a page
+  of another size, or turned the other way, is shown at another scale than its
+  neighbours. The window opens as high as the first page with its margins and as wide as
+  the widest, so that the first page has it to itself in both.
+- *Zoom in steps* (`Viewer::zoomBy`, Ctrl with plus and minus). A step makes every page a
+  fifth larger or smaller (`kZoomStep`, 1.2: four steps are about twice the size), counted
+  from the scale the current page had when the first step was taken. The scale is that
+  one times 1.2 to the number of steps, not the last scale times 1.2 again, so steps in
+  and the same number out give exactly the scale they started from, and the same tiles.
+  A stepped zoom has one scale for all pages and does not follow the window; W and F go
+  back to the fitted ones. It stops at 64 pixels to the point (a Letter page 39,000 pixels
+  wide) and at a tenth of a pixel to the point, and before any side of any page would be
+  longer than a hundred million pixels, so that a file with a huge `/UserUnit` cannot ask
+  for positions that do not fit a number. A step that would pass a limit is not taken; one
+  that leads back towards the limits always is.
+- *What is read stays where it is.* Nothing says where on the page the reader's eyes are,
+  so the point that keeps its place through a zoom step is the one in the middle of the
+  window: the page it is on and how far across and down that page it lies (or, between
+  two pages, how many pixels beyond the edge of the nearer), which is put back in the
+  middle at the new size. At the ends of the document it cannot always be: zoomed out at
+  the first page, there is nothing above to scroll to. And each step rounds to whole
+  pixels. So the point is remembered from one step to the next for as long as the window
+  has not been moved in between, and each step starts from the remembered point, not from
+  where rounding and the ends of the document have left the window: steps in and out
+  again lead back to the very pixels they started from. The current page stays the
+  current page through a step while any of it is in the window.
+- *Sideways.* Where zooming in has made the column wider than the window, it scrolls
+  sideways: by a wheel that turns sideways or a touchpad, by the wheel with Shift held,
+  by H and L, and by the Left and Right keys, which turn pages only while there is
+  nowhere to go sideways. Going to a page and scrolling down leave the sideways position
+  alone, so a column of text that has been brought into the window stays in it.
+- *Where the pages lie is worked out for the whole document at once* (`Viewer::layOut`), when
+  the file is opened and when the window changes size. It needs the page boxes only, which
+  opening reads anyway, so no page is read or drawn for it, and for 3000 pages it takes
+  about a tenth of a millisecond. Positions are 64-bit numbers: a long document in a tall
+  window is more than two thousand million pixels high.
+- *A frame is put together from pictures of tiles of pages.* A page has no largest size:
+  fitted to the width in a window 1920 wide a Letter page is 2454 rows, a page 200 inches
+  long 44,600, and zoomed in it is as many columns. So a page is not kept as one picture
+  but as tiles of 1024 by 1024 pixels, those along its right and bottom edges what is left
+  (`kTile`). A tile is drawn the first time a pixel of it is in the window, from the page's
+  display list through the page's matrix moved by the tile's corner, and kept; a frame is
+  the background and, copied onto it, the part of each tile that is in the window.
+  Scrolling therefore draws no glyph and no shape unless a tile comes into view that is
+  not kept: with the pictures there, a frame of 800 by 1000 pixels takes a third of a
+  millisecond to put together and one of 1920 by 1080 about one. A page of up to 1024
+  pixels each way is one tile, so in a window of ordinary size a page is drawn in one go
+  as before; the tiles do not depend on the window, so changing its height, or its width
+  under a stepped zoom, draws nothing again. What a tile costs beyond its pixels is the
+  walk through the page's display list, which every tile of the page makes: glyphs of the
+  built-in font outside the tile are passed over, but each shape's path is made into its
+  polygons again for every tile it is drawn in. Each pixel is worked out from the whole
+  page's geometry, so tiles meet without a seam: each of the nine sample pages, shown in
+  tiles in a window 1920 wide and again zoomed in five steps, is pixel for pixel the page
+  drawn whole (which `save` still does). Type over 256 pixels to the em, which is not
+  kept as glyph pictures but drawn where it goes, is drawn from another corner in a tile
+  than in the whole page, and a pixel in a million then comes out one level of 255 apart.
+- *What is kept is counted in pixels*, and is what must fit and no more
+  (`keptPixelsLimit`), the least recently used tile going first: the tiles in the window
+  and the two rows of tiles prepared above and below them. Down, that is the window's rows
+  and four tiles (the first and last tile in the window stick out by less than a tile
+  each, and two are prepared). Across, it is the window's width while no page is wider
+  than the window, and otherwise one tile more than the window is tiles wide, rounded
+  up. For a window of 800 by 1000 that is 16 MB of pictures fitted and 40 MB zoomed in;
+  for 1920 by 1080, 38 MB and 61 MB; however long the document, however large its pages
+  and however far it is zoomed in. (The process as a whole stays at 35 MB and 63 MB
+  scrolling through the 3000 pages of the sample book in the smaller window, and at 77 MB
+  and 86 MB in the larger; the rest is the frame, the parsed pages and the glyph cache,
+  which larger type fills up to its own limit of 32 MB.)
+- *Tiles are prepared when idle.* The window sleeps in `SDL_WaitEvent` when there is nothing
+  to do, and before that draws the row of tiles below the ones in the window and then the
+  row above, of the same page or the next, as far across as the window reaches, so that
+  scrolling down or up into either is a copy. Nothing is prepared to the sides: reading
+  goes down. Drawing happens on the main thread for now: a tile that comes into view
+  before it was prepared (a jump, a move sideways, or scrolling faster than tiles can be
+  drawn) is drawn then, and that frame waits for it. All pending input is handled before
+  drawing, so a held key or a spinning wheel moves the window once for each frame, by all
+  that has come in, instead of queueing frames up.
+- *The current page* is the one the title names and the commands of a script speak of
+  (`dump`, `text`, `save`). After scrolling it is the page with the largest share of itself
+  in the window (also when pages are taller than the window, where it is the one whose
+  rows in the window are the larger part of it), and of several that are in it whole the
+  first; at the end of the document
+  it is the last page, which could otherwise never be the current one when the page before
+  it fits in the window with it. After going to a page (`page N`, `next`, the End key) it is
+  that page, also where the end of the document keeps its top from reaching the top of the
+  window. So the current page is kept beside the scroll position and worked out from it only
+  when the position changes; it is not a function of the position alone.
+- *Going to a page* puts its top at the top of the window, under the margin. The gap between
+  pages is wider than the margin so that a page as high as the window allows then has the
+  window to itself, without the edge of the next page along the bottom.
+- *Lines and windowfuls.* The arrow keys move by a line step, a twentieth of the window's
+  height and at least 8 and at most 40 pixels, and a notch of the mouse wheel by three; a
+  touchpad sends parts of a notch, and what is left under a pixel is kept for the next
+  event. PageDown and Space move by the height of the window less one line step, so that
+  what was at the bottom edge is still there to read on from. In a window that a page
+  fills, which is how the window opens, that would be up to 32 pixels short of the next page
+  every time, with the page cut off at the bottom. So where the top of a page would come to
+  lie within that last line step, it is put at the top of the window instead (and going up,
+  the end of a page at the bottom): everything above it was in the window before, so nothing
+  is passed over, and such a window moves by whole pages however often the key is pressed.
+- *When the window changes size or the zoom changes* the pages change size, and the place
+  is kept: the top of the window is as far through the current page, and the gap after it,
+  as it was before. A page at the top of the window stays there.
+- *The strip* along the bottom of the frame names its page (`Page 3 is damaged: ...`), since
+  several can be in the window. There is one strip: for the current page, or else for the
+  first page in the window that has something to say, so that no damaged page is on screen
+  without it.
+- The parsed content of the pages near the current one is kept (32 pages, or as many as are
+  in the window when those are more).
 
 **Standard fonts** (`font/metrics`, `font/glyphnames`, `pdf/encoding`). A PDF may use the 14
 standard fonts with nothing but their names, so the viewer has to know them: which glyph each
@@ -715,8 +838,30 @@ open.
   are left out, since Ghostscript's letters are another font's.
 - `cmake -S . -B build/asan -G Ninja -DMINIPDF_SANITIZE=ON` builds everything with
   AddressSanitizer and UndefinedBehaviorSanitizer; the tests should pass there too.
-- The window is tried under `xvfb-run` with the script mode, and with real key presses from
-  `xdotool`.
+- `test_viewer` checks the column as numbers and as pixels: where each page, edge and gap
+  is in the frame; that scrolling moves the picture by exactly as many rows and stops at
+  both ends; which page is the current one; what the line steps and the windowfuls move by,
+  and that a window a page fills moves by whole pages; that the place is kept when the
+  window changes size or the zoom changes; and that what is around the window is prepared
+  when idle. For fit width: that all pages have the scale of the widest; that a page four
+  windows high comes by row for row, a windowful at a time, each row equal to that of the
+  page drawn whole, across the place where two tiles meet; and that of two pages 18,259
+  rows high, scrolled through by lines, windowfuls and jumps, never more is kept than the
+  limit, with the text at the foot of the first still where the file puts it. For the
+  stepped zoom: the scale of each step; where the window is afterwards, as numbers; that
+  a line of text whose foot is in the middle of the window is still there, and as much
+  larger or smaller as it should be, after each of six moves in and out; that steps in
+  and out lead back to the same pixels, also from the top of the document where the
+  middle cannot be kept; that scrolling sideways moves the picture by exactly as many
+  columns and stops at both edges; that a page of large type zoomed in to 3337 by 4318
+  pixels is, wherever four tiles meet in the window, the page drawn whole to within one
+  level of 255; that no more is kept than the limit, eight and twelve steps in; and that
+  zooming stops at its limits. One
+  test opens the real window on SDL's `dummy` video driver, which needs no display, puts
+  wheel and key events in SDL's queue and compares what the window then holds.
+- The window is also tried under `xvfb-run` with the script mode, and with real key presses
+  (Ctrl with plus, equals and minus among them) and turns of the mouse wheel, with and
+  without Shift, from `xdotool`.
 
 ## Where planned work fits
 
@@ -731,8 +876,11 @@ open.
   same `Outline`, with the cubic curves that paths already use, and a number like
   `TrueType::id` for the cache key; nothing else in the renderer changes.
 - **Search and selection**: glyph positions and characters are already in the display list.
-- **Zoom and scrolling**: the viewer computes one fitted scale today; a free scale and an offset
-  replace it without touching the renderer.
+- **More zoom**: `Viewer::pageSize` gives a page its scale: fitted to the width, fitted to
+  the page, or stepped. Actual size, a scale typed in, and zooming about the mouse (Ctrl
+  and the wheel) are other ways to set the stepped scale; `zoomBy` already keeps a point
+  of the document at a place in the window (`spotAt`, `putSpotAt`), and takes the middle
+  only because the keyboard has no better one.
 - **Background drawing**: display lists are immutable once built, so pages can be drawn on worker
   threads. The glyph cache then needs a lock or one cache per thread.
 

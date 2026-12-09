@@ -15,10 +15,18 @@ const char* const kScriptHelp =
     "  page N             go to page N (the first page is 1)\n"
     "  next, prev         go one page forwards or back\n"
     "  first, last        go to the first or last page\n"
-    "  key NAME           press a key, e.g. Right, PageUp, Home, Q\n"
+    "  scroll N           scroll down by N pixels, or up when N is negative\n"
+    "  zoom width         show every page at the scale at which the widest fills the\n"
+    "                     window across (this is how a file opens)\n"
+    "  zoom page          show each page as large as fits in the window whole\n"
+    "  zoom in, zoom out  make the pages a step larger or smaller, with the middle\n"
+    "                     of the window kept where it is\n"
+    "  key NAME           press a key, e.g. Down, PageUp, Right, Home, Q, Shift+Space,\n"
+    "                     Ctrl+Plus, Ctrl+Minus\n"
     "  resize W H         set the window size in pixels\n"
-    "  save FILE [DPI]    save the current page as a picture (.png or .ppm):\n"
-    "                     as shown in the window, or at DPI dots per inch\n"
+    "  save FILE [DPI]    save the current page as a picture (.png or .ppm): the\n"
+    "                     whole page at the size the window shows it, or at DPI\n"
+    "                     dots per inch\n"
     "  screenshot FILE    save the whole window\n"
     "  info               print what was read from the file as a whole\n"
     "  dump               print what was read from the current page\n"
@@ -150,11 +158,38 @@ bool runScript(Session& session, const std::string& script, std::ostream& out, s
             viewer.run(Command::FirstPage);
         } else if (name == "last") {
             viewer.run(Command::LastPage);
+        } else if (name == "scroll") {
+            int pixels = 0;
+            if (args != 1 || !parseInt(words[1], pixels)) return wrongArguments("scroll PIXELS");
+            viewer.scrollBy(pixels);
+        } else if (name == "zoom") {
+            if (args == 1 && words[1] == "width") viewer.setZoom(Zoom::FitWidth);
+            else if (args == 1 && words[1] == "page") viewer.setZoom(Zoom::FitPage);
+            else if (args == 1 && words[1] == "in") viewer.zoomBy(1);
+            else if (args == 1 && words[1] == "out") viewer.zoomBy(-1);
+            else return wrongArguments("zoom width|page|in|out");
         } else if (name == "key") {
             if (args != 1) return wrongArguments("key NAME");
-            const SDL_Keycode key = SDL_GetKeyFromName(words[1].c_str());
+            // Ctrl+ and Shift+ before the key's name, and Plus and Minus for
+            // the keys SDL calls + and -.
+            std::string keyName = words[1];
+            bool shift = false, ctrl = false;
+            for (;;) {
+                if (keyName.size() > 5 && keyName.compare(0, 5, "Ctrl+") == 0) {
+                    ctrl = true;
+                    keyName.erase(0, 5);
+                } else if (keyName.size() > 6 && keyName.compare(0, 6, "Shift+") == 0) {
+                    shift = true;
+                    keyName.erase(0, 6);
+                } else {
+                    break;
+                }
+            }
+            if (keyName == "Plus") keyName = "+";
+            if (keyName == "Minus") keyName = "-";
+            const SDL_Keycode key = SDL_GetKeyFromName(keyName.c_str());
             if (key == SDLK_UNKNOWN) return fail("there is no key called " + words[1]);
-            if (!viewer.run(Window::commandForKey(key, false))) return true;
+            if (!viewer.run(Window::commandForKey(key, shift, ctrl))) return true;
         } else if (name == "resize") {
             int w = 0, h = 0;
             if (args != 2 || !parseInt(words[1], w) || !parseInt(words[2], h) || w < 64 || h < 64) {
@@ -177,6 +212,11 @@ bool runScript(Session& session, const std::string& script, std::ostream& out, s
                 }
                 ok = viewer.renderPage(viewer.currentPage(), dpi / 72.0).save(words[1], &why);
             } else {
+                // A page far taller than it is wide is as large as its width in the window makes it.
+                const pdf::Document::Page& page = viewer.document().page(viewer.currentPage());
+                if (page.shownWidth() * page.shownHeight() * viewer.scale() * viewer.scale() > 2e8) {
+                    return fail("the picture would have more than 200 million pixels; give a DPI");
+                }
                 ok = viewer.pageImage().save(words[1], &why);
             }
             if (!ok) return fail(why);

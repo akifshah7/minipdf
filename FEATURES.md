@@ -151,17 +151,50 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   or is wider than it, covers the part of the page it should
 
 **Viewer**
-- [x] A window showing one page fitted to the window; the page is refitted when the window is
-  resized
-- [x] Next and previous page, first and last page, by keyboard and mouse wheel
-- [x] Neighbouring pages are prepared while idle
+- [x] A window that scrolls continuously through the whole document: the pages one under the
+  other with a small gap between them, none wider than the window. A document shorter than
+  the window is centred in it
+- [x] Fit width, which is how a file opens (and the W key): one scale for all pages, at which
+  the widest page of the document fills the window across. In a wide window the pages are
+  taller than the window and are scrolled down through; narrower pages are centred
+- [x] Fit page (the F key): each page as large as fits in the window whole, as before.
+  Changing between the two keeps the place in the document
+- [x] Zoom in and out in steps of a fifth, by Ctrl with plus (or =, or the keypad's plus) and
+  Ctrl with minus, from 0.1 to 64 pixels to the point; Ctrl+0, like W, goes back to the
+  fitted width. Steps in and the same number out give exactly the size, and the picture,
+  they started from
+- [x] What is in the middle of the window stays there while zooming, as nearly as the ends of
+  the document allow, and the page that is the current one stays the current one
+- [x] Scrolling sideways where zooming in has made the pages wider than the window: by a
+  wheel turned sideways or a touchpad, by the wheel with Shift held, by H and L, and by
+  the Left and Right keys, which then no longer turn pages (N and P do)
+- [x] Pages of any size at a bounded cost: a page is drawn and kept in tiles of 1024 pixels
+  each way, only those in the window and just above and below it, so a page many windows
+  high, or zoomed in to many windows wide, takes no more memory than a small one
+- [x] Scrolling by the mouse wheel, also in the fractions of a notch a touchpad sends, and a
+  few lines at a time by the Down and Up keys; it stops at the two ends of the document
+- [x] A windowful at a time by PageDown, Space, PageUp and Backspace, with a few lines kept
+  to read on from; in a window that a page fills, as the window opens, that is one whole
+  page each time, and through a page taller than the window no row is passed over
+- [x] Next and previous page (N and P, and Right and Left where there is nowhere to go
+  sideways), first and last page, by keyboard: the top of the page is put at the top of
+  the window
+- [x] The title names the page that has most of itself in the window
+- [x] The pages are refitted when the window is resized, and the place in the document is
+  kept; the window opens as high as the first page and as wide as the widest
+- [x] What is just below and just above the window is prepared while idle, so scrolling into
+  it only copies pictures
 - [x] A notice in the window when the file cannot be opened, and on the page when a page cannot be
-  shown, saying why; a strip along the bottom when a page's content is damaged; the same in the
-  window title. The strip also says when a composite font of the page cannot name its characters
+  shown, saying why; a strip along the bottom, naming the page, while a page whose content is
+  damaged is in the window; `(damaged)` in the window title when that page is the current one.
+  The strip also says when a composite font of a page cannot name its characters
 
 **Script mode** (`minipdf -e "..."` or `--script FILE`, with or without a window)
-- [x] `open`, `page`, `next`, `prev`, `first`, `last`, `key`, `resize`, `wait`, `quit`
-- [x] `save` a page as PNG or PPM, as shown or at a given DPI; `screenshot` the window
+- [x] `open`, `page`, `next`, `prev`, `first`, `last`, `scroll`, `zoom width`, `zoom page`,
+  `zoom in`, `zoom out`, `key` (also with `Ctrl+` and `Shift+`, as in `key Ctrl+Plus`),
+  `resize`, `wait`, `quit`
+- [x] `save` a page as PNG or PPM, whole, at the size the window shows it or at a given DPI;
+  `screenshot` the window
 - [x] `info`, `dump`, `text`, `glyphs`, `timing`: print what was read from the file and the page;
   `dump` lists every text run and every shape (the box its path lies in, its colour, the
   lines and curves of the path, whether it is filled by the even-odd rule, and for a line
@@ -394,6 +427,62 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   pages.** No file from another program with shapes in it has been drawn.
 - Images and form XObjects are not drawn; `dump` counts them. A page with nothing else on
   it comes up empty, with no notice in the window.
+- **Zoom is by the keyboard, in fixed steps, about the middle of the window.** There is no
+  zooming with Ctrl and the wheel about the mouse, no actual size, no scale to type in,
+  and nothing in the window says what the zoom is. Plain plus and minus do nothing, and a
+  script has no command to scroll sideways but `key L` and `key H`.
+- **The middle of the window is a guess at what is being read.** A line near the top of
+  the window moves up and out of it when zooming in. And where the middle cannot be kept
+  (zooming out at the first or last page, or wider than the document is) the window
+  stops at the document's edge; the steps back in still return to where they began, but
+  only if the window was not scrolled in between.
+- **A stepped zoom does not follow the window.** After Ctrl+Plus and Ctrl+Minus the pages
+  have the size of the fitted width again but are no longer fitted: resizing the window
+  leaves them as they are until W or Ctrl+0.
+- **Zoomed in, the viewer keeps more.** Tiles are kept for the window's width and a tile or
+  two more: 40 MB of pictures for a window of 800 by 1000 where the fitted width has 16
+  (the whole process 63 MB for 35), and 61 MB for 38 at 1920 by 1080. Nothing is prepared
+  to the sides, so a move sideways draws the tiles it uncovers when it gets there.
+- **Fonts and objects are kept until the file is closed.** The page pictures, the parsed
+  pages, the unpacked object streams and the glyph cache each have a limit; the fonts a
+  document has loaded, each with its unpacked program, and the objects it has read have
+  none. The sample book of 3000 pages stays at 35 MB scrolled from end to end, so it does
+  not show what a long document with fonts of its own on many pages would cost.
+- **Very large type differs by a hair between a tile and the whole page.** Type over 256
+  pixels to the em is drawn directly, and from a tile's corner the same glyph comes out
+  one level of 255 different in about one pixel in a million. `save` draws the page
+  whole, so a saved picture can differ from the window by that much.
+- **One wide page makes all the others small.** Fit width takes its scale from the widest
+  page of the whole document, so that no page needs scrolling sideways: in a file of
+  upright pages with one fold-out among them, the upright pages do not fill the window
+  across. Fit page fits each page by itself, so there the pages of such a file are shown at
+  different scales.
+- **The zoom is not remembered** from one run to the next, and the title does not say which
+  it is.
+- **A tile of a page with many shapes costs the whole page's paths.** Each of the tiles a
+  large page is drawn in walks the page's whole display list and makes every shape's path
+  into polygons again; only filling them is limited to the tile. A page of thousands of
+  paths (a map, a plot) at a large size is therefore slow to come into view tile by tile,
+  and the further it is zoomed in the more tiles it has. None of the sample pages is such
+  a page.
+- **Scrolling is by wheel and keys only.** There is no scroll bar, no dragging the page with
+  the mouse, and nothing but the page number in the title says where in the document the
+  window is. A key or a notch moves the window at once, in one step; nothing glides.
+- **A page that comes into view unprepared holds up its frame.** Pages are drawn on the main
+  thread, a tile of up to 1024 pixels each way at a time, the first time a pixel of the
+  tile is in the window. The tiles below and above the window are drawn ahead when idle;
+  after a jump, or when scrolling faster than tiles can be drawn, the frame waits: in a window of
+  800 by 1000, 2 to 3 ms for a page of the sample book once its glyphs are in the cache
+  and 16 ms before, and 62 ms for the dense page of `mkpdf text` the first time. Larger
+  type takes longer to draw the first time: in a window 1920 wide the first view of that
+  dense page takes about 130 ms.
+- **One strip for several pages.** When more than one page in the window is damaged, the
+  strip speaks of the current one, or else of the first, and the others are marked only
+  when they get there.
+- **No real screen, mouse or touchpad has been used with the window.** Keys and the wheel
+  were tried under `xvfb-run` with `xdotool`, and the tests feed events to the window on
+  SDL's driver without a display. How the wheel step feels in the hand, and what a touchpad
+  really sends, is not known here.
 - A damaged file whose streams hold a whole PDF file of their own (an attachment) and give their
   length by reference can have the attachment's objects taken for its own during repair.
 
@@ -454,8 +543,19 @@ What works today (ticked), what is known to be wrong or missing in it, and every
 - [ ] Image scaling that stays sharp when zoomed in and smooth when zoomed out; an image cache
 
 ### 5. Viewer
-- [ ] Zoom in and out, fit width, fit page, actual size; zoom about the mouse position
-- [ ] Scrolling within a page and continuous scrolling through the document; drag to pan
+- [x] Continuous scrolling through the document, by wheel and keys
+- [x] Fit width, with one scale for all pages of a document, and fit page
+- [x] Zoom in and out in steps by the keyboard, about the middle of the window; scrolling
+  sideways where pages are wider than the window
+- [ ] Zoom by Ctrl and the wheel, about the mouse position where the keys zoom about the
+  middle of the window
+- [ ] A zoom indicator: the scale shown in the window, in the title until there is a status
+  line, and whether it is the fitted width, the fitted page or a step from them
+- [ ] Fitting again after stepping: steps that lead back to the size of the fitted width
+  make it the fitted width again, so that it follows the window when it is resized; today
+  only W or Ctrl+0 does that
+- [ ] Actual size and a scale typed in; the zoom remembered
+- [ ] Drag to pan; a scroll bar
 - [ ] Go to a page by number; back and forward through visited positions
 - [ ] Search: find as you type, next and previous match, highlights, whole-document search in the
   background
@@ -466,14 +566,18 @@ What works today (ticked), what is known to be wrong or missing in it, and every
 - [ ] Thumbnails
 - [ ] Open by drag and drop and from a file prompt; reload when the file changes; remember the last
   page and zoom per file
-- [ ] A status line with page number and zoom; keyboard help
+- [ ] A status line with the page number and the zoom indicator; keyboard help
 - [ ] Sharp output on high-density screens
 - [ ] Annotations: show existing highlights, notes and form field appearances
 - [ ] Optional content (layers)
 
 ### 6. Speed
 - [ ] Drawing on worker threads, with the visible page first; cancel work that is no longer needed
-- [ ] Tiled page pictures for large zoom levels; a memory budget for all caches
+- [x] Page pictures in tiles, so that a page larger than the window, down or across, is
+  drawn and kept only where the window is
+- [ ] A bound on the fonts a document keeps: every font of the pages visited stays loaded,
+  with its unpacked program, until the file is closed, and so does every object read
+- [ ] A memory budget for all caches
 - [ ] Lazy page tree for documents with very many pages
 - [x] Large files to time against (`mkpdf book N`) and a `timing` command that prints how long
   the file took to open and the page took to read and draw

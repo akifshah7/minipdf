@@ -6,21 +6,48 @@ wrong, and what is planned.
 ## Unreleased
 
 The first working state, as of 2026-12-09: the viewer opens PDF files, plain, compressed or
-damaged, shows their text, their filled shapes and their lines, and turns pages. Text in a
+damaged, shows their text, their filled shapes and their lines, and scrolls through their
+pages. Text in a
 TrueType font that the file embeds is drawn from that font's own outlines, anti-aliased; all
 other text is in a built-in font. The shapes are the newest of it, all from 2026-12-09:
 filled paths by both fill rules, lines along paths at any width, and the three kinds of
 corner that `j` sets. Below they are the entries Shapes, Lines and Line joins under
-**Viewer**, the pages of `mkpdf` for them under **Test tools**, the first four entries under
-Changed, and what they leave out under Known problems.
+**Viewer**, the pages of `mkpdf` for them under **Test tools**, the four entries under
+Changed that follow the ones on the window, and what they leave out under Known problems.
+Newer still, of the same day, is the window itself: it scrolls continuously through the
+document where it showed one page at a time, it fits the pages to its width, at one
+scale for the whole document, where it fitted each page whole, and it zooms in and out in
+steps about the middle of the window (the first three entries under **Viewer**, the first
+nine under Changed, and the entries on zoom and on what is kept in memory under Known
+problems). What that left to do is in the plan in `FEATURES.md`: zoom by Ctrl and the
+wheel, a zoom indicator, fitting again after stepping, and a bound on the fonts kept.
 Nothing has been released, and the only PDF files from elsewhere it has been tried on are two
 small ones from ImageMagick and one from Ghostscript.
 
 ### Added
 
 **Viewer**
-- A window (SDL2) showing one page fitted to it, refitted on resize; next, previous, first and
-  last page by keyboard and mouse wheel; neighbouring pages prepared while idle.
+- A window (SDL2) that scrolls continuously through the whole document: the pages lie one
+  under the other with a small gap, none wider than the window, and the mouse wheel and the
+  Down and Up keys move the window over them a few lines at a time, PageDown, Space,
+  PageUp and Backspace a windowful. Next, previous, first and last page by keyboard. The
+  title names the page most in view. The pages are refitted on resize, with the place in
+  the document kept; what is just below and above the window is prepared while idle.
+- Two zooms. Fit width, which is how a file opens and what the W key and `zoom width` go
+  back to: one scale for all pages, at which the widest page of the document fills the
+  window across, so that in a wide window the pages are larger than the window and are
+  scrolled down through. Fit page (the F key, `zoom page`): each page as large as fits in
+  the window whole. Changing the zoom keeps the place in the document.
+- Zoom in steps: Ctrl with plus (or =, or the keypad's plus) makes every page a fifth
+  larger and Ctrl with minus a fifth smaller, from a tenth of a pixel to the point up to
+  64; `zoom in` and `zoom out` in a script, and `key` takes `Ctrl+` and `Shift+` before
+  a key's name (`key Ctrl+Plus`). What is in the middle of the window stays there, and
+  steps in and the same number out lead back to the very picture they started from.
+  Ctrl+0 goes back to the fitted width, as W does. Where zooming in makes the pages wider
+  than the window, the window scrolls sideways: by a wheel turned sideways or a touchpad,
+  by the wheel with Shift held, by H and L, and by Left and Right. A page is drawn and
+  kept in tiles of 1024 pixels each way, only those in the window and just above and
+  below it, so a page many windows high or wide costs no more memory than a small one.
 - Text drawn at the positions, sizes, angles and colours the file gives, in a built-in font
   with regular, bold, slanted and fixed-pitch forms. All text operators, simple fonts with
   `/Widths` and `/Encoding`.
@@ -52,8 +79,9 @@ small ones from ImageMagick and one from Ghostscript.
   commoner signs of the Symbol font.
 - Text extraction with spaces and line breaks put back. Letter-spaced text comes out as words,
   whether spaced with `Tc` or by moving each letter.
-- Script mode (`-e "..."`, `--script FILE`, `--no-window`): `open`, paging, `key`, `resize`,
-  `save` (PNG or PPM), `screenshot`, `info`, `dump`, `text`, `glyphs`, `timing`.
+- Script mode (`-e "..."`, `--script FILE`, `--no-window`): `open`, paging, `scroll`, `zoom`,
+  `key`, `resize`, `save` (PNG or PPM), `screenshot`, `info`, `dump`, `text`, `glyphs`,
+  `timing`.
 - `font NAME` prints what was read from the program a font of the page embeds, and `outlines
   NAME [N]` the outlines of its glyphs.
 
@@ -166,7 +194,7 @@ small ones from ImageMagick and one from Ghostscript.
   agree to 0.01 pt) and checks the font tables in the source against Ghostscript's fonts. On
   the page with stray bytes in its strings the two pass over the same 30 places and agree on
   all 1413 glyphs of the page.
-- 238 unit tests and 125 end-to-end runs under `ctest`, among them 80,000 randomly damaged
+- 257 unit tests and 125 end-to-end runs under `ctest`, among them 80,000 randomly damaged
   files and 6,000 randomly damaged fonts that must neither crash nor hang; a sanitizer build
   (`-DMINIPDF_SANITIZE=ON`). The tests
   compare the Flate code with zlib where zlib is installed. That is the only use of zlib, and
@@ -180,6 +208,39 @@ small ones from ImageMagick and one from Ghostscript.
 
 ### Changed
 
+- The window no longer shows one page at a time, centred. A page gone to (`page N`, `next`,
+  Right, End) is at the top of the window, with the next page below it where there is room;
+  only a document shorter than the window is centred.
+- The keys: Down, Up, J and K scroll a few lines, where they turned the page. PageDown,
+  Space, PageUp, Backspace and Shift+Space scroll a windowful, which in a window that a
+  page fills is still exactly one page. The mouse wheel scrolls, three line steps a notch.
+  Right, N, Left and P turn the page as before, and Home and End go to the first and last.
+- The strip along the bottom of the window names the page it speaks of (`Page 2 is damaged:
+  ...`, `Page 1: font /F3 ...`, where it said `This page is damaged: ...` and `Font /F3
+  ...`), and is there while such a page is anywhere in the window, not only when it is the
+  current page.
+- `screenshot` shows the window as it is scrolled, so more than one page can be in it;
+  `save`, `dump` and `text` are of the current page, which after scrolling is the page with
+  the largest share of itself in the window.
+- `Viewer` has a scroll position (`scrollBy`, `scrollPosition`, `scrollLimit`) and `Command`
+  has `ScrollDown`, `ScrollUp`, `ScreenDown` and `ScreenUp`. The page pictures it keeps are
+  counted in pixels where it kept six pages.
+- A file opens fitted to the width where every page was fitted whole. In the window as it
+  opens the first page looks the same, since the window has that page's shape; the
+  difference shows once the window is made wider, where the pages now grow with it, and
+  in a file whose pages differ in width, where all now have the scale of the widest. F
+  gives the old fitting back.
+- `save FILE` without a DPI saves the whole page at the size the window shows it, which at
+  fit width can be more than the window holds; it refuses a picture of more than 200
+  million pixels, as `save FILE DPI` does. `Viewer::pageImage` draws that picture when
+  asked and returns it by value; the viewer keeps tiles of pages, not whole pages
+  (`keptPixels`, `keptPixelsLimit`).
+- The window opens as high as the first page with its margins and as wide as the widest
+  page at that scale; it was 24 pixels too wide for the first page.
+- Left and Right scroll sideways where the pages are wider than the window, and turn the
+  page only where there is nowhere to go sideways; N and P always turn it.
+  `Window::commandForKey` takes Ctrl as well as Shift, and `Command` has `ZoomIn`,
+  `ZoomOut`, `PanLeft`, `PanRight`, `Left` and `Right`.
 - `dump` has a line `shapes` after `text` on every page (`shapes     none` where there are
   none, else as in `4 filled, 47 lines`), and `filled or stroked shapes` is gone from `not
   drawn`.
@@ -275,6 +336,20 @@ small ones from ImageMagick and one from Ghostscript.
   two minutes, 70 seconds of them in one test of filled curves.
 - Images, form XObjects and text in Type 3 fonts are not drawn. Embedded CFF and
   Type 1 fonts are not read, and their text shows in the built-in font.
+- Zoom is by the keyboard only, in fixed steps, about the middle of the window: no Ctrl
+  and wheel about the mouse, no actual size, and nothing in the window says what the zoom
+  is. A stepped zoom does not follow the window when it is resized. Fit width takes its
+  scale from the widest page of the document, so one wide page makes all the others
+  small. Scrolling is by wheel and keys only (no scroll bar, no dragging). What comes
+  into view before it was prepared is drawn on the main thread and holds up that frame,
+  and each tile of a large page with many shapes makes all the page's paths into polygons
+  again. Zoomed in, the pictures kept take two to three times the memory they take at the
+  fitted width (40 MB for 16 in a window of 800 by 1000).
+- The fonts a document has loaded, each with its unpacked program, and the objects it has
+  read stay in memory until the file is closed. The page pictures, the parsed pages, the
+  unpacked object streams and the glyph cache have limits, and the sample book of 3000
+  pages stays at 35 MB from end to end; a long document with fonts of its own on many
+  pages has not been tried.
 - Embedded TrueType fonts are drawn as their outlines are, not fitted to the pixel grid, so
   small type is softer than in viewers that fit it: at 100 dots per inch the sample font reads
   well down to 8 points, and 5 and 4 point footnotes are grey smudges. A glyph starts at the
