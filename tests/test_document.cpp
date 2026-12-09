@@ -166,6 +166,51 @@ TEST(document_wrong_stream_length_is_recovered) {
     }
 }
 
+TEST(document_wrong_stream_length_with_endstream_in_the_text) {
+    // The word that ends a stream, in the text of the page, is not its end.
+    const std::string content =
+        "BT /F1 12 Tf 72 700 Td (the keyword endstream ends the data) Tj 0 -14 Td (endstream) Tj "
+        "0 -14 Td (endstream 3 times, endstream endobjects, and the last line) Tj ET";
+    const std::string text = "the keyword endstream ends the data\nendstream\n"
+                             "endstream 3 times, endstream endobjects, and the last line\n";
+    const std::string page = std::string("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+                                         "/Resources << /Font << ") + standardFonts() + ">> >> >>";
+    for (const std::string& length : {std::to_string(content.size()), std::string("20"), std::string("0"),
+                                      std::string("99999"), std::string("(x)")}) {
+        RawPdf pdf;
+        const int catalog = pdf.add("<< /Type /Catalog /Pages 2 0 R >>");
+        pdf.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        pdf.add(page);
+        pdf.add("<< /Length " + length + " >>\nstream\n" + content + "\nendstream");
+        pdf.add("(the object after the stream)");
+        const std::string bytes = pdf.build(catalog);
+        auto doc = Document::fromBytes(bytes);
+        CHECK_EQ(extractText(interpretPage(*doc, 0).list), text);
+        CHECK_EQ(anyWarning(*doc, "/Length is wrong"), length != std::to_string(content.size()));
+
+        // Read through without its table, the file gives the same page.
+        auto rebuilt = Document::fromBytes(pdfwriter::withoutTrailer(bytes));
+        CHECK(rebuilt->rebuilt());
+        CHECK_EQ(extractText(interpretPage(*rebuilt, 0).list), text);
+
+        // A file that leaves "endobj" out has the next object after the stream.
+        std::string bare = bytes;
+        const size_t end = bare.find("endobj", bare.rfind("endstream"));
+        bare.replace(end, 6, "      ");
+        auto sloppy = Document::fromBytes(bare);
+        CHECK_EQ(extractText(interpretPage(*sloppy, 0).list), text);
+    }
+
+    // Where no "endstream" is followed by the end of an object, the first is the end.
+    RawPdf pdf;
+    const int catalog = pdf.add("<< /Type /Catalog /Pages 2 0 R >>");
+    pdf.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    pdf.add(page);
+    pdf.add("<< /Length 7 >>\nstream\nBT /F1 12 Tf 72 700 Td (first) Tj ET\nendstream\n(left over) endstream (more)");
+    auto doc = Document::fromBytes(pdf.build(catalog));
+    CHECK_EQ(extractText(interpretPage(*doc, 0).list), std::string("first\n"));
+}
+
 TEST(document_stream_with_crlf_after_keyword) {
     RawPdf pdf;
     const int catalog = pdf.add("<< /Type /Catalog /Pages 2 0 R >>");
@@ -230,6 +275,36 @@ TEST(document_bytes_before_the_header_shift_offsets) {
     auto doc = Document::fromBytes("some mail header\r\n\r\n" + w.build());
     CHECK_EQ(doc->pageCount(), 1);
     CHECK_EQ(extractText(interpretPage(*doc, 0).list), std::string("shifted\n"));
+
+    // A server's response headers saved with the file are a few thousand bytes.
+    std::string headers = "HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\n";
+    while (headers.size() < 2500) headers += "X-Trace: edge.example.net; hit=1; age=37\r\n";
+    headers += "\r\n";
+    const std::string plain = w.build();
+    w.flate = true;
+    const std::string flate = w.build();
+    w.layout.objectStreams = true;
+    const std::string packed = w.build();
+    for (const std::string& pdf : {plain, flate, packed}) {
+        auto clean = Document::fromBytes(pdf);
+        auto late = Document::fromBytes(headers + pdf);
+        CHECK_EQ(late->pageCount(), 1);
+        CHECK_EQ(late->version(), clean->version());
+        CHECK_EQ(late->objectsInUse(), clean->objectsInUse());
+        CHECK_EQ(extractText(interpretPage(*late, 0).list), std::string("shifted\n"));
+        CHECK(late->warnings().empty());
+        CHECK(!late->rebuilt());
+
+        // The same file with its end cut off is still rebuilt from what is there.
+        auto cut = Document::fromBytes(headers + pdf.substr(0, pdf.rfind("startxref")));
+        CHECK(cut->rebuilt());
+        CHECK_EQ(extractText(interpretPage(*cut, 0).list), std::string("shifted\n"));
+    }
+
+    // The header is looked for in the first 64 KB and no further.
+    const size_t limit = 64 * 1024;
+    CHECK_EQ(Document::fromBytes(std::string(limit - 5, ' ') + plain)->pageCount(), 1);
+    CHECK(contains(openError(std::string(limit - 4, ' ') + plain), "not a PDF file (no %PDF header)"));
 }
 
 TEST(document_open_errors_say_what_is_wrong) {
@@ -285,6 +360,47 @@ TEST(document_page_tree_loops_end) {
     CHECK(doc->page(0).error.empty());
     CHECK(contains(doc->page(1).error, "the page (object 77) is missing"));
     CHECK(anyWarning(*doc, "twice"));
+
+    // A kid that points back at its parent, at itself and at the catalog: the
+    // pages are the two that are there, each once and in their places.
+    RawPdf back;
+    const int top = back.add("<< /Type /Catalog /Pages 2 0 R >>");
+    back.add("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 300] >>");
+    back.add("<< /Type /Pages /Parent 2 0 R /Kids [2 0 R 5 0 R 3 0 R 1 0 R] /Count 1 >>");
+    back.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>");
+    back.add("<< /Type /Page /Parent 3 0 R >>");
+    auto looped = Document::fromBytes(back.build(top));
+    CHECK_EQ(looped->pageCount(), 2);
+    CHECK_EQ(looped->page(0).ref.num, 5);
+    CHECK_NEAR(looped->page(0).mediaBox.width(), 300, 0);
+    CHECK_EQ(looped->page(1).ref.num, 4);
+    CHECK(looped->page(0).error.empty() && looped->page(1).error.empty());
+    CHECK(anyWarning(*looped, "lists object 2 twice"));
+    CHECK(anyWarning(*looped, "lists object 3 twice"));
+    CHECK(anyWarning(*looped, "lists the catalog (object 1) as one of its pages"));
+    CHECK(!looped->rebuilt());
+    // The same with the tree packed into an object stream.
+    pdfwriter::Layout packed;
+    packed.objectStreams = true;
+    auto loopedPacked = Document::fromBytes(back.build(top, "", packed));
+    CHECK_EQ(loopedPacked->pageCount(), 2);
+    CHECK_EQ(loopedPacked->page(0).ref.num, 5);
+    CHECK_EQ(loopedPacked->page(1).ref.num, 4);
+    CHECK(!loopedPacked->rebuilt());
+
+    // A catalog that names itself as its page tree has lost the tree: the
+    // pages are found by reading through the file, with what is left above them.
+    RawPdf self;
+    const int own = self.add("<< /Type /Catalog /Pages 1 0 R >>");
+    self.add("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 300] >>");
+    self.add("<< /Type /Page /Parent 2 0 R >>");
+    self.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>");
+    auto lost = Document::fromBytes(self.build(own));
+    CHECK_EQ(lost->pageCount(), 2);
+    CHECK_EQ(lost->page(0).ref.num, 3);
+    CHECK_NEAR(lost->page(0).mediaBox.width(), 300, 0);
+    CHECK_NEAR(lost->page(1).mediaBox.width(), 200, 0);
+    CHECK(anyWarning(*lost, "the list of pages is lost"));
 }
 
 TEST(document_dangling_and_circular_references) {

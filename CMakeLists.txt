@@ -26,12 +26,15 @@ pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
 add_library(minipdf_core STATIC
   src/base/file.cpp
   src/base/inflate.cpp
+  src/base/md5.cpp
+  src/base/rc4.cpp
   src/font/builtin.cpp
   src/font/glyphnames.cpp
   src/font/metrics.cpp
   src/font/truetype.cpp
   src/pdf/cmap.cpp
   src/pdf/content.cpp
+  src/pdf/crypt.cpp
   src/pdf/document.cpp
   src/pdf/encoding.cpp
   src/pdf/filters.cpp
@@ -93,6 +96,7 @@ add_executable(minipdf_tests
   tests/test_lines.cpp
   tests/test_search.cpp
   tests/test_reading.cpp
+  tests/test_crypt.cpp
 )
 target_link_libraries(minipdf_tests PRIVATE minipdf_app pdfwriter)
 # The Flate code is all written here. Where zlib is installed, the tests also
@@ -188,6 +192,52 @@ if(GHOSTSCRIPT)
     add_test(NAME filters_ghostscript_${name} COMMAND sh -c
       "for f in sample-tour filters-${name}; do '${GHOSTSCRIPT}' -q -dNOPAUSE -dBATCH -sDEVICE=txtwrite -sOutputFile='${CMAKE_BINARY_DIR}/gs-${name}-'$f.txt '${CMAKE_BINARY_DIR}/'$f.pdf >/dev/null 2>&1 || exit 1; done; grep -q 'An A4 page of running text' '${CMAKE_BINARY_DIR}/gs-${name}-sample-tour.txt' && cmp '${CMAKE_BINARY_DIR}/gs-${name}-sample-tour.txt' '${CMAKE_BINARY_DIR}/gs-${name}-filters-${name}.txt'")
     set_tests_properties(filters_ghostscript_${name} PROPERTIES FIXTURES_REQUIRED "sample;filters_${name}")
+  endforeach()
+endif()
+
+# Locked files: every string and stream encrypted with RC4 and the user
+# password empty, as most locked files are. The tour file locked each way
+# reads like the open one, without a password being asked for; one with a
+# user password is refused with the reason.
+foreach(lock 40 128 packed)
+  if(lock STREQUAL packed)
+    set(options --packed --lock 40)
+    set(bits 40)
+  else()
+    set(options --lock ${lock})
+    set(bits ${lock})
+  endif()
+  add_test(NAME locked_write_${lock} COMMAND mkpdf ${options} tour ${CMAKE_BINARY_DIR}/locked-${lock}.pdf)
+  set_tests_properties(locked_write_${lock} PROPERTIES FIXTURES_SETUP locked_${lock})
+  add_test(NAME locked_read_${lock} COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/locked-${lock}.pdf -e "info; dump; last; text")
+  set_tests_properties(locked_read_${lock} PROPERTIES FIXTURES_REQUIRED locked_${lock}
+    PASS_REGULAR_EXPRESSION "encrypted RC4 with a ${bits}-bit key; opened without a password.*title     minipdf sample document.*warnings  none.*text       38 runs, 976 glyphs.*warnings   none.*page 4")
+endforeach()
+add_test(NAME locked_write_password COMMAND mkpdf --password reader tour ${CMAKE_BINARY_DIR}/locked-password.pdf)
+set_tests_properties(locked_write_password PROPERTIES FIXTURES_SETUP locked_password)
+add_test(NAME locked_fail_password COMMAND sh -c
+  "out=$('$<TARGET_FILE:minipdf>' --no-window '${CMAKE_BINARY_DIR}/locked-password.pdf' -e 'info' 2>&1); status=$?; echo \"$out\"; test $status -eq 1 && echo \"$out\" | grep -q 'locked-password.pdf: the file is password-protected (encrypted) and needs a password to open'")
+set_tests_properties(locked_fail_password PROPERTIES FIXTURES_REQUIRED locked_password)
+# Where Ghostscript is installed, the locking is checked in both directions
+# by a program that is not minipdf. Ghostscript reads the files mkpdf locked
+# and must find the text of the open file in each, and with the owner
+# password the one that has a user password. And it locks the tour file
+# itself, in each form of the standard security handler that uses RC4:
+# minipdf must read from each what it reads from the file Ghostscript writes
+# without a lock.
+if(GHOSTSCRIPT)
+  foreach(lock 40 128 packed password)
+    add_test(NAME locked_ghostscript_${lock} COMMAND sh -c
+      "for f in sample-tour locked-${lock}; do '${GHOSTSCRIPT}' -q -dNOPAUSE -dBATCH -sDEVICE=txtwrite -sPDFPassword=owner -sOutputFile='${CMAKE_BINARY_DIR}/gs-locked-${lock}-'$f.txt '${CMAKE_BINARY_DIR}/'$f.pdf >/dev/null 2>&1 || exit 1; done; grep -q 'An A4 page of running text' '${CMAKE_BINARY_DIR}/gs-locked-${lock}-sample-tour.txt' && cmp '${CMAKE_BINARY_DIR}/gs-locked-${lock}-sample-tour.txt' '${CMAKE_BINARY_DIR}/gs-locked-${lock}-locked-${lock}.txt'")
+    set_tests_properties(locked_ghostscript_${lock} PROPERTIES FIXTURES_REQUIRED "sample;locked_${lock}")
+  endforeach()
+  foreach(form 2-40 3-40 3-128)
+    string(REPLACE "-" ";" parts ${form})
+    list(GET parts 0 revision)
+    list(GET parts 1 bits)
+    add_test(NAME locked_by_ghostscript_${form} COMMAND sh -c
+      "cd '${CMAKE_BINARY_DIR}' && '${GHOSTSCRIPT}' -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -dCompatibilityLevel=1.4 -sOutputFile=gs-open-${form}.pdf sample-tour.pdf && '${GHOSTSCRIPT}' -q -dNOPAUSE -dBATCH -sDEVICE=pdfwrite -dCompatibilityLevel=1.4 -sOwnerPassword=owner -sUserPassword= -dEncryptionR=${revision} -dKeyLength=${bits} -sOutputFile=gs-locked-${form}.pdf sample-tour.pdf && grep -q '/Encrypt' gs-locked-${form}.pdf && for f in open locked; do '$<TARGET_FILE:minipdf>' --no-window gs-$f-${form}.pdf -e 'text; next; text; next; text; next; text' > gs-$f-${form}.txt || exit 1; done; grep -q 'An A4 page of running text' gs-open-${form}.txt && cmp gs-open-${form}.txt gs-locked-${form}.txt && '$<TARGET_FILE:minipdf>' --no-window gs-locked-${form}.pdf -e info | grep -q 'encrypted RC4 with a ${bits}-bit key'")
+    set_tests_properties(locked_by_ghostscript_${form} PROPERTIES FIXTURES_REQUIRED sample)
   endforeach()
 endif()
 

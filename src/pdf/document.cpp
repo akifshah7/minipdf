@@ -2,10 +2,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <set>
 
 #include "base/inflate.h"
+#include "base/rc4.h"
 #include "base/utf8.h"
+#include "pdf/crypt.h"
 #include "pdf/error.h"
 #include "pdf/filters.h"
 #include "pdf/font.h"
@@ -23,6 +26,11 @@ const size_t kMaxWarnings = 100;
 const size_t kMaxUnpacked = size_t(1) << 28;          // bytes one stream may unpack to
 const size_t kMaxObjectStreamBytes = size_t(24) << 20;  // unpacked object streams kept
 const size_t kMaxObjectStreams = 64;
+// How far into a file its header is looked for. PDF wants it at the start and
+// readers allow 1024 bytes; a download saved with the server's response headers
+// in front has a few thousand before it. Not the whole file, so that a file
+// of another kind that merely holds a PDF somewhere is still refused.
+const size_t kHeaderSearch = size_t(64) << 10;
 
 std::string_view viewOf(const uint8_t* data, size_t size) {
     return std::string_view(reinterpret_cast<const char*>(data), size);
@@ -60,6 +68,11 @@ Document::Document(std::shared_ptr<FileData> file) : file_(std::move(file)) {
     std::string why;
     try {
         readXref();
+        const Object& encrypt = trailer().get("Encrypt");
+        if (!encrypt.isNull()) {
+            encryptNum_ = encrypt.isRef() ? encrypt.asRef().num : 0;
+            readEncryption(resolve(encrypt), trailer());
+        }
     } catch (const NotSupported&) {
         throw;
     } catch (const PdfError& e) {
@@ -93,12 +106,72 @@ Document::Document(std::shared_ptr<FileData> file) : file_(std::move(file)) {
 
 Document::~Document() = default;
 
-bool Document::findCatalog() {
-    if (trailer().has("Encrypt")) {
-        throw NotSupported("the file is password-protected (encrypted), which minipdf cannot read yet");
+void Document::readEncryption(const Object& dict, const Dict& trailer) {
+    const std::string locked = "the file is password-protected (encrypted)";
+    if (!dict.isDict()) throw NotSupported(locked + ", and the dictionary that says how cannot be read");
+    const Dict& d = dict.asDict();
+    const Object filter = get(d, "Filter");
+    if (!filter.isName("Standard")) {
+        throw NotSupported(locked + " by " + (filter.isName() ? "/" + filter.asName() : std::string("something")) +
+                           ", which is not the standard way and one minipdf cannot read");
     }
+    // Versions 1 and 2 with revisions 2 and 3 are RC4, with a key of 40 bits
+    // or, in version 2, up to 128. What came later (version 4 and 5, AES) is
+    // not read yet.
+    const int64_t version = get(d, "V").asInt(0), revision = get(d, "R").asInt(0);
+    if ((version != 1 && version != 2) || (revision != 2 && revision != 3)) {
+        throw NotSupported(locked + " in a way minipdf cannot read yet (/V " + std::to_string(version) + " /R " +
+                           std::to_string(revision) + "; it reads RC4 encryption, /V 1 and 2)");
+    }
+    const int64_t bits = version == 1 || revision == 2 ? 40 : get(d, "Length").asInt(40);
+    StandardSecurity s;
+    s.revision = static_cast<int>(revision);
+    s.owner = get(d, "O").asString();
+    s.user = get(d, "U").asString();
+    if (bits < 40 || bits > 128 || bits % 8 != 0 || s.owner.size() < 32 || s.user.size() < 32) {
+        throw NotSupported(locked + ", and the dictionary that says how is damaged");
+    }
+    s.keyBytes = static_cast<int>(bits / 8);
+    s.permissions = static_cast<int32_t>(static_cast<uint32_t>(get(d, "P").asInt(0)));
+    const Object id = get(trailer, "ID");
+    if (!id.asArray().empty()) s.fileId = resolve(id.asArray()[0]).asString();
+
+    // The user password of most locked files is empty: they are locked
+    // against changes, and open for anyone to read.
+    if (!isUserPassword(s, "", fileKey_)) {
+        fileKey_.clear();
+        throw NotSupported(locked + " and needs a password to open, which minipdf cannot ask for yet");
+    }
+    encryption_ = "RC4 with a " + std::to_string(bits) + "-bit key; opened without a password";
+}
+
+Object Document::decrypted(const Object& o, std::string_view key) const {
+    if (o.isString()) return Object::string(rc4(key, o.asString()));
+    if (o.isArray()) {
+        Array out;
+        out.reserve(o.asArray().size());
+        for (const Object& item : o.asArray()) out.push_back(decrypted(item, key));
+        return Object::array(std::move(out));
+    }
+    if (o.isDict()) {
+        Dict out;
+        for (const auto& [name, value] : o.asDict().items()) out.set(name, decrypted(value, key));
+        return Object::dict(std::move(out));
+    }
+    return o;
+}
+
+bool Document::findCatalog() {
     catalog_ = get(trailer(), "Root");
-    return catalog_.isDict() && get(catalog_.asDict(), "Pages").isDict();
+    const Object& pages = catalog_.asDict().get("Pages");
+    return catalog_.isDict() && !isCatalog(pages) && resolve(pages).isDict();
+}
+
+// The catalog is where the page tree hangs from and no part of it. A tree
+// that names it, as a kid or as its own top, leads back to where it began.
+bool Document::isCatalog(const Object& ref) const {
+    const Object& root = trailer().get("Root");
+    return ref.isRef() && root.isRef() && ref.asRef().num == root.asRef().num;
 }
 
 const FileScan& Document::scan() {
@@ -150,6 +223,9 @@ std::shared_ptr<const Document::PackedObjects> Document::unpackObjectStream(cons
         packed->damaged = true;
         warn(label + ": " + problem + "; objects in it may be lost");
     }
+    // Where the end of the file took the end of the data, the last object
+    // that is there cannot be trusted to be whole either.
+    if (stream->cutOff) packed->damaged = true;
 
     // The stream starts with a pair of numbers for each object: its number
     // and where it starts, counted from /First.
@@ -233,31 +309,85 @@ void Document::rebuild(const std::string& why) {
     rebuilt_ = true;
     offsetsChecked_ = true;
 
+    // An encrypted file has to have its key before anything in it is read:
+    // the object streams opened below are encrypted like any other stream.
+    // The trailer names the encryption dictionary and holds a part of the
+    // key. Where the trailer is lost with the end of the file, the dictionary
+    // still shows that the file is encrypted, and nothing in it can be read.
+    fileKey_.clear();
+    encryption_.clear();
+    encryptNum_ = 0;
+    for (const FileScan::Found& f : found.objects) {
+        if (found.trailers == 0 && f.kind == ObjectKind::Encryption) {
+            throw NotSupported("the file is password-protected (encrypted), and the end of the file, which holds part of "
+                               "what is needed to read it, is lost");
+        }
+    }
+    Object encrypt = found.trailer.get("Encrypt");
+    if (encrypt.isRef()) {
+        encryptNum_ = encrypt.asRef().num;
+        Object dict;
+        for (const FileScan::Found& f : found.objects) {
+            if (f.num != encryptNum_ || f.cutOff) continue;
+            try {
+                dict = readObjectAt(f.offset, f.num);
+            } catch (const PdfError&) {
+            }
+        }
+        readEncryption(dict, found.trailer);
+    } else if (!encrypt.isNull()) {
+        readEncryption(encrypt, found.trailer);
+    }
+
     // Even packed, a file has no room for more objects than this.
     const size_t most = std::min<size_t>(kMaxObjects, 8 * size_ + 1024);
     // A later copy of an object replaces an earlier one, as in a file that
     // was updated by adding to its end.
+    std::map<int, std::string> kept;  // objects whose earlier copy stays, and why
+    std::map<int, Entry> before;      // the copy that the newest one replaced
+    std::set<int> cut;                // objects whose only copy cannot be read whole
     auto place = [&](int num) -> Entry* {
         if (num <= 0 || static_cast<size_t>(num) > most) return nullptr;
         if (entries_.size() <= static_cast<size_t>(num)) entries_.resize(static_cast<size_t>(num) + 1);
         Entry& e = entries_[static_cast<size_t>(num)];
+        if (e.inUse) before[num] = e;
         e = Entry{};
         e.known = e.inUse = true;
+        kept.erase(num);
+        cut.erase(num);
         return &e;
+    };
+    // Unless the later copy cannot be read whole, as the last object of an
+    // update is when the end of the file is lost: the object is then as it
+    // was before the update, which is more than the half of it that came.
+    auto keepEarlier = [&](int num, const std::string& why) {
+        if (num <= 0 || static_cast<size_t>(num) >= entries_.size()) return false;
+        Entry& e = entries_[static_cast<size_t>(num)];
+        if (!e.inUse) return false;
+        e.earlier = true;
+        kept[num] = why;
+        return true;
     };
     // With no trailer to name them, the catalog and the document information
     // are known by what they hold, and the pages by saying they are pages.
     int catalog = 0, info = 0;
+    std::vector<int> changedPages;
     auto note = [&](int num, ObjectKind kind) {
         if (kind == ObjectKind::Catalog) catalog = num;
         else if (kind == ObjectKind::Info) info = num;
         else if (kind == ObjectKind::Page) foundPages_.push_back(num);
+        if (kind == ObjectKind::Page && before.count(num)) changedPages.push_back(num);
     };
 
     for (const FileScan::Found& f : found.objects) {
+        // A cut-off object stream is still opened, for the objects in it that are whole.
+        if (f.cutOff && f.kind != ObjectKind::ObjectStream && keepEarlier(f.num, "is cut off where the file ends")) {
+            continue;
+        }
         Entry* e = place(f.num);
         if (!e) continue;
         e->offset = f.offset;
+        if (f.cutOff) cut.insert(f.num);
         note(f.num, f.kind);
         if (f.kind != ObjectKind::ObjectStream) continue;
 
@@ -271,16 +401,23 @@ void Document::rebuild(const std::string& why) {
         }
         for (size_t i = 0; i < packed->index.size(); ++i) {
             const int num = packed->index[i].first;
-            Entry* inside = num == f.num ? nullptr : place(num);
+            if (num == f.num) continue;
+            ObjectKind kind = ObjectKind::Other;
+            bool whole = true;
+            try {
+                kind = kindOf(packed->read(i), false);
+            } catch (const PdfError&) {
+                whole = false;
+            }
+            if (!whole && keepEarlier(num, "is in the damaged part of object stream " + std::to_string(f.num))) continue;
+            Entry* inside = place(num);
             if (!inside) continue;
             inside->packed = true;
             inside->offset = static_cast<size_t>(f.num);
             inside->index = static_cast<uint32_t>(i);
-            try {
-                note(num, kindOf(packed->read(i), false));
-            } catch (const PdfError&) {
-                // It will say so when something asks for it.
-            }
+            // One that cannot be read will say so when something asks for it.
+            if (whole) note(num, kind);
+            else cut.insert(num);
         }
     }
     // Unpacking may have read objects through entries that a later copy then
@@ -293,9 +430,37 @@ void Document::rebuild(const std::string& why) {
     }
     objectStreams_.clear();
     objectStreamBytes_ = 0;
+
+    // A page that an update changed, and whose new content the end of the
+    // file cuts off, is whole only as it was before: the page goes back to
+    // its earlier copy, which names the content it had then.
+    for (int num : changedPages) {
+        const size_t index = static_cast<size_t>(num);
+        if (entries_[index].earlier || cut.count(num)) continue;
+        const Object page = load(num);
+        const Object named = page.asDict().get("Contents");
+        int lost = named.isRef() && cut.count(named.asRef().num) ? named.asRef().num : 0;
+        if (lost == 0) {
+            const Object list = resolve(named);
+            for (const Object& item : list.asArray()) {
+                if (lost == 0 && item.isRef() && cut.count(item.asRef().num)) lost = item.asRef().num;
+            }
+        }
+        if (lost == 0) continue;
+        entries_[index] = before[num];
+        entries_[index].state = 0;
+        entries_[index].object = Object();
+        entries_[index].earlier = true;
+        kept[num] = "has content (object " + std::to_string(lost) + ") that is cut off where the file ends";
+    }
+
     warnings_.insert(warnings_.begin(), "the cross-reference data cannot be used (" + why + "); found " +
                                             plural(count, "object", "objects") +
                                             " by reading through the file instead");
+    for (const auto& [num, reason] : kept) {
+        warn("object " + std::to_string(num) + ": its newest copy in the file " + reason +
+             "; the copy before it is used");
+    }
 
     // The trailer is put together from what the file's own trailers say and,
     // where they say nothing usable, from what the objects say they are.
@@ -362,6 +527,10 @@ void Document::warn(const std::string& message) {
     }
 }
 
+bool Document::earlierCopyUsed(int num) const {
+    return num > 0 && static_cast<size_t>(num) < entries_.size() && entries_[static_cast<size_t>(num)].earlier;
+}
+
 int Document::objectsInUse() const {
     int n = 0;
     for (const Entry& e : entries_) n += e.inUse ? 1 : 0;
@@ -369,7 +538,7 @@ int Document::objectsInUse() const {
 }
 
 void Document::readHeader() {
-    std::string_view head = viewOf(data_, std::min<size_t>(size_, 1024));
+    std::string_view head = viewOf(data_, std::min(size_, kHeaderSearch));
     size_t at = head.find("%PDF-");
     if (at == std::string_view::npos) throw PdfError("not a PDF file (no %PDF header)");
     base_ = at;
@@ -586,7 +755,16 @@ Object Document::readObjectAt(size_t offset, int num) {
 
     Object object = parser.parseObject();
     if (parser.peek(0).type == Tok::Eof) throw PdfError(label + " is cut off where the file ends");
-    if (!object.isDict() || !parser.peek(0).isKeyword("stream")) return object;
+    const bool isStream = object.isDict() && parser.peek(0).isKeyword("stream");
+    // In an encrypted file every string and every stream is encrypted with
+    // the key of the object it is in. The encryption dictionary and the
+    // cross-reference streams are not: they are read before there is a key.
+    std::string key;
+    if (!fileKey_.empty() && num != encryptNum_ && !(isStream && object.asDict().get("Type").isName("XRef"))) {
+        key = objectKey(fileKey_, num, static_cast<int>(generation.i));
+        object = decrypted(object, key);
+    }
+    if (!isStream) return object;
 
     // The data starts after the end of line that follows "stream".
     size_t dataStart = parser.peek(0).end;
@@ -596,6 +774,7 @@ Object Document::readObjectAt(size_t offset, int num) {
     Stream stream;
     stream.dict = object.asDict();
     stream.offset = dataStart;
+    stream.key = key;
     bool byLength = false, ended = false;
     stream.length = findStreamEnd(data_, size_, dataStart, get(stream.dict, "Length"), &byLength, &ended) - dataStart;
     if (!ended) {
@@ -645,7 +824,7 @@ void Document::Inherited::takeFrom(const Dict& node) {
 
 void Document::readPages() {
     const Object& root = catalog_.asDict().get("Pages");
-    if (resolve(root).isDict()) {
+    if (!isCatalog(root) && resolve(root).isDict()) {
         std::vector<bool> visited(entries_.size(), false);
         walkPages(root, Inherited{}, 0, visited);
     } else if (rebuilt_) {
@@ -688,6 +867,11 @@ void Document::addLoosePages() {
 void Document::walkPages(const Object& nodeRef, Inherited inherited, int depth, std::vector<bool>& visited) {
     if (depth > 64) {
         warn("the page tree is nested too deeply; some pages were left out");
+        return;
+    }
+    if (isCatalog(nodeRef)) {
+        warn("the page tree lists the catalog (object " + std::to_string(nodeRef.asRef().num) +
+             ") as one of its pages; it was ignored");
         return;
     }
     // Resolved first: reading the object can make the table grow.
@@ -803,11 +987,21 @@ std::string_view Document::streamData(const Object& object, std::string& storage
     const Stream* stream = object.asStream();
     if (!stream) return {};
     std::string_view data = viewOf(data_ + stream->offset, stream->length);
+    // Encryption was the last thing done to the data, so it is undone first.
+    std::string plain;
+    if (!stream->key.empty()) {
+        plain = rc4(stream->key, data);
+        data = plain;
+    }
 
     // /Filter is one name or a list of them, undone in order; /DecodeParms
     // has the settings for each.
     const Object filter = get(stream->dict, "Filter");
-    if (filter.isNull()) return data;
+    if (filter.isNull()) {
+        if (stream->key.empty()) return data;
+        storage = std::move(plain);
+        return storage;
+    }
     Object params = get(stream->dict, "DecodeParms");
     if (params.isNull()) params = get(stream->dict, "DP");
     const size_t count = filter.isArray() ? filter.asArray().size() : 1;
@@ -906,6 +1100,8 @@ Document::PageData Document::pageContent(int index, std::string& storage) {
     };
 
     const Object& named = page(index).dict.asDict().get("Contents");
+    auto earlier = [&](const Object& o) { return o.isRef() && earlierCopyUsed(o.asRef().num); };
+    out.earlierVersion = earlierCopyUsed(page(index).ref.num) || earlier(named);
     if (named.isNull()) return out;  // a page may have no content: it is blank
     std::string why;
     Object contents = resolveOrWhy(named, why);
@@ -923,6 +1119,7 @@ Document::PageData Document::pageContent(int index, std::string& storage) {
     size_t missing = 0;
     std::string firstMissing;
     for (const Object& item : contents.asArray()) {
+        out.earlierVersion = out.earlierVersion || earlier(item);
         Object part = resolve(item);
         if (!part.isStream()) {
             if (missing++ == 0) firstMissing = describe(item);

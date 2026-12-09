@@ -93,6 +93,9 @@ struct Stream {
     size_t offset = 0;
     size_t length = 0;
     bool cutOff = false;  // the file ends before the stream does
+    // In an encrypted file: the RC4 key the data is encrypted with, which is
+    // the object's own. Empty for data that is stored as it is.
+    std::string key;
 };
 
 // Formats a number the way PDF writes it: no exponent, no trailing zeros.

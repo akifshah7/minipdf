@@ -143,6 +143,11 @@ struct PageContent {
     // file or cannot be trusted: the page shows what could be read. Empty
     // for a page whose content is sound.
     std::string damage;
+    // Set when this is not the newest version of the page in the file: that
+    // one cannot be read whole, as when an update is cut off by the end of
+    // the file, and the version before it is shown. For the viewer to say
+    // next to the page; it is also the last of `warnings`.
+    std::string earlier;
     // What is wrong with a composite font of the page, when that leaves text
     // as boxes or in the wrong place: the first such warning, for the viewer
     // to say next to the page. Empty when there is none.

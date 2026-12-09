@@ -632,6 +632,7 @@ std::string Viewer::noteFor(int index) {
     if (!c->error.empty()) return {};
     const std::string page = "Page " + std::to_string(index + 1);
     if (!c->damage.empty()) return page + " is damaged: " + c->damage + ".";
+    if (!c->earlier.empty()) return page + ": " + c->earlier + ".";
     if (!c->fontTrouble.empty()) return page + ": " + c->fontTrouble + ".";
     return {};
 }

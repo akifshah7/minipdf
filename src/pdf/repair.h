@@ -12,7 +12,7 @@ namespace minipdf::pdf {
 // trusting its cross-reference table. This is how a file is opened when the
 // table is missing or wrong.
 // What an object says it is, as far as repair cares.
-enum class ObjectKind : uint8_t { Other, Catalog, Page, Info, ObjectStream, XrefStream };
+enum class ObjectKind : uint8_t { Other, Catalog, Page, Info, ObjectStream, XrefStream, Encryption };
 
 // Tells by an object's own entries. `isStream` is whether stream data follows it.
 ObjectKind kindOf(const Object& object, bool isStream);
@@ -26,6 +26,9 @@ struct FileScan {
         int num = 0;
         size_t offset = 0;  // where "N G obj" starts
         ObjectKind kind = ObjectKind::Other;
+        // The file ends before the object does: inside it, or inside the
+        // data of its stream.
+        bool cutOff = false;
     };
     // Every object, in file order. A number that comes up again later in the
     // file is a newer version of the object. Objects packed inside object
@@ -46,7 +49,8 @@ bool objectIsAt(const uint8_t* data, size_t size, size_t offset, int num);
 
 // Where the data of a stream ends, given where it starts: at /Length when it
 // is a number in the dictionary and "endstream" follows, otherwise at the
-// next "endstream". `found` says whether there was one.
+// next "endstream" after which the object ends, or at the next one of all
+// when none is. `found` says whether there was one.
 size_t findStreamEnd(const uint8_t* data, size_t size, size_t dataStart, const Object& length, bool* byLength,
                      bool* found);
 

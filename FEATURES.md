@@ -7,8 +7,10 @@ What works today (ticked), what is known to be wrong or missing in it, and every
 
 **Opening files**
 - [x] PDF files with a cross-reference table or, as newer ones have (PDF 1.5), a cross-reference
-  stream, or both in one file; files updated in place (`/Prev` sections); files with bytes before
-  the `%PDF` header
+  stream, or both in one file; files updated in place (`/Prev` sections)
+- [x] Files with other bytes before the `%PDF` header, up to 64 KB of them, such as a mail
+  header or a web server's response headers saved with the download: they read exactly as
+  the file without them does
 - [x] Flate-compressed streams (inflate written here)
 - [x] The older filters: LZW (with `/EarlyChange`), ASCII85, ASCIIHex and RunLength, by their full
   or short names, alone or several in a list, around page content, object streams and
@@ -18,7 +20,16 @@ What works today (ticked), what is known to be wrong or missing in it, and every
 - [x] Objects loaded on demand from a memory-mapped file
 - [x] Page trees of any depth, with inherited `/Resources`, `/MediaBox`, `/CropBox` and `/Rotate`
 - [x] `/CropBox`, `/Rotate` (0, 90, 180, 270) and `/UserUnit`
-- [x] Stream lengths given directly or by reference, with recovery when the length is wrong
+- [x] A page box whose corners are given the other way round (`/MediaBox [612 792 0 0]`),
+  on the page, inherited or by reference, as media box or crop box and on a turned page: the
+  page is the same as with the corners in the usual order
+- [x] Stream lengths given directly or by reference. Where a length is wrong (too short, too
+  long, or no number), the end of the data is found by its `endstream` and the stream is read
+  whole; the word `endstream` in the text of a page is not taken for the end
+- [x] Locked files with an empty user password, which is what most locked files have: RC4
+  encryption by PDF's standard security handler, with a key of 40 bits (revision 2) or of 40
+  to 128 bits (revision 3), is undone as the file is read, and no password is asked for.
+  `info` says how the file is locked
 - [x] Clear messages for what cannot be opened yet (see the limits below)
 
 **Damaged files**
@@ -27,9 +38,24 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   type when no trailer names it. Object streams are opened and the objects inside taken along
 - [x] Offsets in the table that are off are corrected the first time an object is not where the
   table says
+- [x] A file that was changed by adding to its end and whose `startxref` points nowhere: the
+  objects are found by reading through the file and the newest copy of each is used, so a
+  page that was changed shows as changed
+- [x] A file whose line ends were changed on the way (LF to CR LF, as a transfer in text
+  mode does), where its streams are not compressed: no offset and no stream length is right
+  any more, and the pages read exactly as they did before
 - [x] Files cut off before the end: the pages that are still there are shown, also when the list of
   pages itself is lost; a page cut off part way shows what is left of it
 - [x] A page whose object or content is missing keeps its place and says why it is empty
+- [x] A file that was changed by adding to its end and then cut off: an object whose newest
+  copy is cut off, or lies in the damaged part of an object stream, is read from the copy
+  before it, so a page whose new version is cut off is shown whole, as it was before the
+  change. A strip under the page says that it is the earlier version, and so do `dump` and
+  `info`
+- [x] A page tree that loops (a kid that names its parent, itself, the top of the tree or the
+  catalog) or lists a page twice: every page is shown once, in its place, and `info` says
+  what was passed over. A catalog that names itself as its page tree gives the pages found
+  by reading through the file
 - [x] Damaged compressed data: a page shows what could be unpacked before the damage and is marked;
   a damaged object stream loses only the objects in its damaged part; a damaged cross-reference
   stream is replaced by reading through the file
@@ -202,7 +228,8 @@ What works today (ticked), what is known to be wrong or missing in it, and every
 - [x] A notice in the window when the file cannot be opened, and on the page when a page cannot be
   shown, saying why; a strip along the bottom, naming the page, while a page whose content is
   damaged is in the window; `(damaged)` in the window title when that page is the current one.
-  The strip also says when a composite font of a page cannot name its characters
+  The strip also says when a composite font of a page cannot name its characters, and when
+  the page shown is the version before one that is cut off
 
 **Script mode** (`minipdf -e "..."` or `--script FILE`, with or without a window)
 - [x] `open`, `page`, `next`, `prev`, `first`, `last`, `scroll`, `zoom width`, `zoom page`,
@@ -237,6 +264,12 @@ What works today (ticked), what is known to be wrong or missing in it, and every
 - [x] `mkpdf`: writes sample files (`hello`, `tour`, `book N`) and damaged ones (`broken KIND`:
   `shifted`, `truncated`, `notrailer`, `badpage`, `stub`, `badflate`, `badobjects`, `badxref`),
   each plain, with `--flate`, or with `--packed`
+- [x] `mkpdf --lock 40` and `--lock 128`: any sample file locked with RC4 and an empty user
+  password, plain or with `--flate`, `--filters` or `--packed`; `--password WORD` gives it a
+  user password, so that it does not open. `pdfwriter` locks files (`Layout::lock`: both
+  revisions, keys of 40 to 128 bits, both passwords, the dictionary in the trailer or as an
+  object). `tests/crypt_vectors.h` has files that Ghostscript locked, and `ctest` has
+  Ghostscript read the files `mkpdf` locks and lock files for minipdf to read
 - [x] `mkpdf text`: one page that uses every text operator, the eight render modes, all 14
   standard fonts, four encodings and two ToUnicode maps; `mkpdf glyphs`: a chart of the built-in
   font. `pdfwriter` takes fonts of the caller's own making, with encodings, widths and maps
@@ -310,13 +343,30 @@ What works today (ticked), what is known to be wrong or missing in it, and every
 - **Nearly untried on real files.** There are no PDF files on this machine, so everything has
   been tested on files from `mkpdf` and on data packed by zlib, Python, ImageMagick and
   Ghostscript, with Ghostscript reading the same files to compare. The only files from another
-  program that have been opened are two that ImageMagick wrote, of one image each, and a page
-  of text that Ghostscript writes with the sample font embedded. Real files will mostly open
+  program that have been opened are two that ImageMagick wrote, of one image each, a page
+  of text that Ghostscript writes with the sample font embedded, and a few pages that
+  Ghostscript writes and locks. Real files will mostly open
   and show their text, in their own TrueType fonts where they embed those and in the built-in
   font otherwise; what follows is what they will miss.
-- **Encrypted files and the image filters are refused.** DCT (JPEG), CCITT, JBIG2 and JPX
-  streams are refused with a message naming the filter, and so is an encrypted file. Those four
-  only pack images, which are not drawn yet either.
+- **The image filters are refused.** DCT (JPEG), CCITT, JBIG2 and JPX streams are refused
+  with a message naming the filter. Those four only pack images, which are not drawn yet
+  either.
+- **Locked files open only with RC4 and an empty user password.** A file that needs a user
+  password is refused, since there is nowhere to type one. So is a file encrypted with AES
+  (`/V 4` and `/V 5`), which is what programs write since PDF 1.6, and one locked by another
+  security handler than the standard one. Each says which it is. The owner password is not
+  tried, so a file whose owner password is empty and whose user password is not stays shut.
+- **The permissions of a locked file are not looked at.** `text` prints the text of a file
+  that forbids copying.
+- **A locked file that has lost its end cannot be read**, since part of its key is in the
+  trailer. It says so where its encryption dictionary is still there; where that is lost too,
+  the file opens and each page says that its content cannot be read.
+- **Locked files have been read from two programs only**: the project's writer and
+  Ghostscript 10.02, which leaves its XMP metadata unencrypted. Strings encrypted in
+  places that only other programs use (outlines, annotations, form fields) are decrypted
+  with their objects but have no reader yet.
+- **A header more than 64 KB into the file is not found.** Such a file is refused as not a
+  PDF file, however sound the rest of it is.
 - **A stream without its end marker is called damaged.** ASCIIHex, ASCII85, RunLength and LZW
   data that stops without its end marker, or goes on after it, is used in full but the page is
   marked as damaged, since a cut leaves no other sign. Other viewers accept such data silently;
@@ -575,14 +625,62 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   were tried under `xvfb-run` with `xdotool`, and the tests feed events to the window on
   SDL's driver without a display. How the wheel step feels in the hand, and what a touchpad
   really sends, is not known here.
+- **A file that is cut off still lists the pages it lost.** Where the list of pages is in
+  the part that arrived, each page after the cut has its place and says that its object is
+  missing: half of the sample book of 20 pages opens with 17, ten that read exactly as in
+  the whole book and seven that cannot be shown (the last four are counted as one, since
+  their node of the tree is lost). A page whose content arrived in part but whose page
+  object lies after the cut is one of those: the part that arrived is not shown.
+- **A file cut off before its object streams does not open.** Where the pages' objects are
+  packed in object streams near the end of the file, as `mkpdf --packed` writes them, a cut
+  halfway leaves page content and no pages, and the file is refused (`no pages were found
+  in the file`).
+- **Changed line ends are only got over where nothing is compressed.** In a file with
+  compressed streams, or any other binary data, a transfer in text mode has changed bytes
+  of the data itself, which cannot be told from the others afterwards. Such a file opens,
+  and each page shows what unpacks before the first changed byte or says that its content
+  cannot be unpacked.
+- **An update that `startxref` does not lead to is not seen at all.** Where the
+  `startxref` at the end names the cross-reference section of the file as it was before an
+  update, the file opens as it was before, with no warning: nothing looks for a newer
+  section after the one named. The same happens to an update that is cut off when fewer
+  than about two thousand bytes of it follow the end of the file as it was before, since
+  the old `startxref` is then still found. The pages are the old ones, which is what a
+  cut-off update goes back to anyway, but nothing says that an update was lost, and the
+  objects of it that are whole are not used.
+- **Half of a changed page is never shown.** Where a page was changed and its new version is
+  cut off, the earlier version is shown whole and what arrived of the new one is not. Only
+  a page goes back together with what it refers to, and only with its content: another
+  object whose newest copy is whole but refers to one that is cut off (a font and its
+  program) is used as it is.
+- **Another object listed among the pages is shown as an empty page.** Where the page tree
+  names an object of the file that is no page (a font, the document information), a page
+  with nothing on it stands in that place, and nothing says it is not a page. Only the
+  catalog and the nodes of the tree itself are known not to be pages.
 - A damaged file whose streams hold a whole PDF file of their own (an attachment) and give their
   length by reference can have the attachment's objects taken for its own during repair.
+- A stream whose `/Length` is wrong is cut short where its own data says `endstream` and then
+  `endobj` or the header of an object (a PDF file kept inside it unpacked, or a page that
+  prints PDF source), and at the first `endstream` in it when none of the first 64 is followed
+  by the end of an object.
 
 ## Planned
 
 ### 1. Reading real files
 - [ ] Form XObjects (`Do`), so text and shapes inside them appear
-- [ ] Encrypted files: the standard security handler (RC4 and AES), empty and user passwords
+- [x] Locked files with an empty user password: RC4, revisions 2 and 3 of the standard
+  security handler
+- [ ] Encrypted files with AES (revisions 4 to 6 of the standard security handler), and a
+  way to type a user password
+- [x] Files as they arrive damaged: bytes before the header, wrong stream lengths, a page
+  tree that loops, changed line ends, page boxes with their corners the other way round
+- [x] A file that was changed at its end and then cut off: every object from its newest
+  copy that is whole, and a changed page from its version before
+- [ ] A cross-reference section that lies after the one `startxref` names (an update whose
+  own `startxref` is lost, stale or cut off): found and used, or at least reported; today
+  the file opens silently as it was before the update
+- [ ] An object among the kids of the page tree that is no page (a font, the document
+  information): passed over with a warning, where it is an empty page today
 
 ### 2. Shapes
 - [x] Paths: `m l c v y h re`, filled by the non-zero rule (`f`, `F`, and the fill of `B`, `b`)
@@ -691,7 +789,10 @@ What works today (ticked), what is known to be wrong or missing in it, and every
 - [ ] Subpixel (LCD) text as an option
 
 ### 7. Test tools
-- [ ] `pdfwriter`: shapes, images, encryption, to test each feature above as it is built
+- [ ] `pdfwriter`: shapes, images, AES encryption, to test each feature above as it is built
+- [ ] `mkpdf broken` kinds for the damage that only unit tests make today: bytes before the
+  header, wrong stream lengths, a page tree that loops, changed line ends, and an update
+  that is cut off or has a stale `startxref`
 - [ ] A TrueType font from another program to read: none is on this machine
 - [ ] Compressed PNG output (the pictures are stored uncompressed today)
 - [ ] Reference pictures for rendering tests, compared with a tolerance

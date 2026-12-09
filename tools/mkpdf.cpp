@@ -131,7 +131,16 @@ const char* const kUsage =
     "             takes lzw:late for /EarlyChange 0. For example --filters a85,flate:png\n"
     "             compresses the content with a PNG predictor and writes that as text.\n"
     "             With --packed, the objects and the cross-reference data stay in\n"
-    "             Flate streams.\n";
+    "             Flate streams.\n"
+    "  --lock BITS\n"
+    "             lock the file as programs did up to PDF 1.5: every string and every\n"
+    "             stream encrypted with RC4, with a key of 40 bits (the first form of\n"
+    "             PDF's standard security handler) or 128 bits (the second). The user\n"
+    "             password is empty, so the file opens without one; the owner password\n"
+    "             is \"owner\". Not for the broken kinds or the font file.\n"
+    "  --password WORD\n"
+    "             the user password of a locked file (implies --lock 40): the file then\n"
+    "             does not open without it\n";
 
 const char* const kSentences[] = {
     "The reader opens the manual and expects the first page at once.",
@@ -2454,10 +2463,26 @@ int main(int argc, char** argv) {
     Mode mode = Mode::Plain;
     Filters filters;
     bool flate = false;
+    pdfwriter::Lock lock;
     std::vector<std::string> args;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
-        if (arg == "--flate") {
+        if (arg == "--lock") {
+            const std::string bits = i + 1 < argc ? argv[++i] : "";
+            if (bits != "40" && bits != "128") {
+                std::fprintf(stderr, "mkpdf: --lock needs the length of the key: 40 or 128\n");
+                return 2;
+            }
+            lock.revision = bits == "40" ? 2 : 3;
+            lock.keyBits = std::atoi(bits.c_str());
+        } else if (arg == "--password") {
+            if (i + 1 >= argc) {
+                std::fprintf(stderr, "mkpdf: --password needs the password\n");
+                return 2;
+            }
+            lock.userPassword = argv[++i];
+            if (lock.revision == 0) lock.revision = 2;
+        } else if (arg == "--flate") {
             flate = true;
             if (mode == Mode::Plain) mode = Mode::Flate;
         } else if (arg == "--packed") {
@@ -2530,6 +2555,7 @@ int main(int argc, char** argv) {
             return 2;
         }
         apply(w, mode, filters);
+        w.layout.lock = lock;
         bytes = w.build();
     }
     if (!writeFile(args.back(), bytes)) {

@@ -37,8 +37,27 @@ columns, after the one on reading order). Two things found on the way are not do
 have an entry each under Known problems and a line in the plan: a wide figure with no
 line across the columns is not seen, and a line that sticks out into a narrow gutter
 cuts the columns in two.
-Nothing has been released, and the only PDF files from elsewhere it has been tried on are two
-small ones from ImageMagick and one from Ghostscript.
+The latest session, of 2026-12-09 by this machine's clock, went through files as they
+arrive damaged or odd, one kind at a time, each tried on the sample book of 20 pages and
+compared with the sound book page by page, in a script and in the window. Six kinds
+already read as they should and were left alone: the book cut in half (its first ten
+pages), every stream length wrong, a page tree that loops, line ends changed by a
+transfer in text mode, an update whose `startxref` points nowhere, and a page box with
+its corners the other way round. Four things were wrong on the way and are put right:
+the header behind more than 1024 bytes of something else, the word `endstream` in a
+page's text where the stream length is wrong, the catalog named among the pages or as
+its own page tree, and an update that is cut off, which now goes back to the copy before
+(the entries under Changed from the one on the `%PDF` header to the one on object
+streams). One thing is new: locked files with RC4 and an empty user password open (the
+last entry under **Reading files**, `mkpdf --lock` under **Test tools**, the last entry
+under Changed).
+What was found and left as it is has an entry each under Known problems, from the one on
+a file that is cut off to the one on stream lengths, and the two that can be put right
+have a line in the plan in `FEATURES.md`.
+Nothing has been released, and the only PDF files from elsewhere it has been tried on
+here are two small ones from ImageMagick and a few pages from Ghostscript, some of them
+locked. Locked datasheets from elsewhere are reported to open with it; they are not on
+this machine.
 
 ### Added
 
@@ -157,6 +176,11 @@ small ones from ImageMagick and one from Ghostscript.
 - The other stream filters: LZW (with `/EarlyChange`), ASCII85, ASCIIHex and RunLength, by
   their full or short names, alone or several in a list, with PNG and TIFF predictors after
   Flate and LZW. The TIFF predictor now also reads samples of 1, 2 and 4 bits.
+- Locked files with an empty user password open like any other, with no password asked
+  for: RC4 encryption by the standard security handler, revision 2 with a 40-bit key and
+  revision 3 with 40 to 128 bits. MD5 and RC4 are written here (`base/md5`, `base/rc4`,
+  `pdf/crypt`). `info` has a line `encrypted` that says how the file is locked. A locked
+  file that is damaged is repaired like an open one where its trailer can still be found.
 
 **Fonts in the file**
 - Embedded TrueType font programs are read (`/FontFile2`, and `/FontFile3` of the kind OpenType
@@ -197,6 +221,12 @@ small ones from ImageMagick and one from Ghostscript.
 - `mkpdf --filters LIST` packs the pages' content with any list of filters (`hex`, `a85`, `rl`,
   `lzw`, `flate`, with `:png`, `:tiff` and `lzw:late`), and `broken shortdata`, `baddata` and
   `nodata` damage such content. The encoders are in `tools/encoders`.
+- `mkpdf --lock 40` and `--lock 128` lock any sample file with RC4 and an empty user
+  password, and `--password WORD` gives it a user password; `pdfwriter` does the locking
+  (`Layout::lock`). `tests/crypt_vectors.h` holds five small files that Ghostscript wrote,
+  four of them locked (`tests/make_crypt_vectors.py`). Where Ghostscript is installed, seven
+  of the end-to-end runs have it read what `mkpdf` locked and lock the tour file for
+  minipdf to read.
 - `mkpdf text` writes a page of everything text can do and `mkpdf glyphs` a chart of the
   built-in font; `pdfwriter` takes fonts of the caller's own making, with encodings, widths and
   ToUnicode maps.
@@ -248,7 +278,7 @@ small ones from ImageMagick and one from Ghostscript.
   agree to 0.01 pt) and checks the font tables in the source against Ghostscript's fonts. On
   the page with stray bytes in its strings the two pass over the same 30 places and agree on
   all 1413 glyphs of the page.
-- 282 unit tests and 132 end-to-end runs under `ctest`, among them 80,000 randomly damaged
+- 293 unit tests and 147 end-to-end runs under `ctest`, among them 80,000 randomly damaged
   files and 6,000 randomly damaged fonts that must neither crash nor hang; a sanitizer build
   (`-DMINIPDF_SANITIZE=ON`). The tests
   compare the Flate code with zlib where zlib is installed. That is the only use of zlib, and
@@ -356,11 +386,61 @@ small ones from ImageMagick and one from Ghostscript.
   out as the Latin letters of the same codes.
 - Opening and closing quotation marks are drawn apart, and the centred dot, the minus and the
   accents have shapes of their own instead of borrowing a look-alike.
+- The `%PDF` header is found up to 64 KB into a file, where it was found only in the first
+  1024 bytes. A download saved with a few thousand bytes of the server's response headers in
+  front of it was refused as `not a PDF file (no %PDF header)`; it now opens and reads as the
+  file without them does.
+- A stream whose `/Length` is wrong ends at the next `endstream` after which its object ends
+  (`endobj`, the next object, the cross-reference data or the end of the file), where it
+  ended at the first `endstream` of all. A page whose text has that word in it was cut off
+  there, with nothing on the page to say so; it is now read whole.
+- A kid of the page tree that names the catalog is passed over with a warning, like a kid
+  that names its parent; it was shown as an empty page among the real ones. A catalog that
+  names itself as its page tree gives the pages found by reading through the file, where it
+  gave one empty page.
+- A file that was changed by adding to its end and then cut off inside the change: an object
+  whose newest copy is cut off is read from the copy before it, and a page whose new content
+  is cut off goes back to its earlier page object and content. Such a page is shown whole as
+  it was before the change, where it said that it cannot be shown or showed the top of the
+  new version. A strip under the page (`Page 3: the newest version of this page in the file
+  cannot be read whole; this is the one before it.`), `dump` and `info` say so.
+  `Document::earlierCopyUsed` and `PageContent::earlier` tell which objects and pages.
+- The last object of an object stream whose data the end of the file cuts off is no longer
+  taken for whole when the stream is not compressed.
+- An encrypted file is no longer refused whatever it is. Where it still cannot be opened,
+  the message starts as before, `the file is password-protected (encrypted)`, and goes on
+  to say what stands in the way: a user password, a kind of encryption that is not read
+  (with its `/V` and `/R`), another security handler, or a dictionary that cannot be read.
 
 ### Known problems
 
 - Hardly tried on PDF files from elsewhere: the machine it was built on has none but the two
-  from ImageMagick and a page that Ghostscript writes with the sample font in it.
+  from ImageMagick, a page that Ghostscript writes with the sample font in it and a few
+  pages that Ghostscript writes and locks.
+- A file that is cut off still lists the pages it lost, where the list of pages arrived:
+  half of the sample book of 20 pages opens with 17, ten sound and seven that say their
+  object is missing. What arrived of a page whose page object lies after the cut is not
+  shown. A file cut off before the object streams that hold its pages (half of a
+  `mkpdf --packed` book) is refused, since no pages are found.
+- Line ends changed by a transfer in text mode are got over only where nothing in the file
+  is compressed or binary; otherwise each page shows what unpacks before the first changed
+  byte or says that its content cannot be unpacked.
+- An update that `startxref` does not lead to is not seen: where `startxref` names the
+  cross-reference section from before the update, or the update is cut off within about
+  two thousand bytes of the old end of the file, the file opens as it was before, with no
+  warning. Nothing looks for a newer section after the one named.
+- Where a changed page's new version is cut off, the earlier version is shown whole and
+  what arrived of the new one is not. Only a page goes back together with its content;
+  another object whose newest copy is whole but refers to one that is cut off is used as
+  it is.
+- An object among the kids of the page tree that is no page (a font, the document
+  information) is shown as an empty page, with nothing to say that it is none. Only the
+  catalog and the nodes of the tree are passed over.
+- A header more than 64 KB into a file is not found, and the file is refused as not a PDF
+  file.
+- A stream whose `/Length` is wrong is cut short where its own data says `endstream` and
+  then `endobj` or the header of an object, and at the first `endstream` in it when none
+  of the first 64 is followed by the end of an object.
 - The metrics of the standard fonts are those of the URW fonts in Ghostscript, which are meant
   to equal Adobe's; they have not been compared with Adobe's own files.
 - All text but that in an embedded TrueType font is drawn in the built-in font's one
@@ -411,8 +491,11 @@ small ones from ImageMagick and one from Ghostscript.
   columns, then the line, then below it, where it should be read down each column.
 - The reading order has only been tried on pages from the project's own writer, set like
   articles: no article from a publisher or from TeX is on the machine.
-- No encrypted files and none of the filters that only images use (DCT, CCITT, JBIG2, JPX);
-  these are refused with a message naming the cause.
+- None of the filters that only images use (DCT, CCITT, JBIG2, JPX); these are refused with
+  a message naming the cause. Of encrypted files only those with RC4 and an empty user
+  password open: one that needs a user password is refused, since there is nowhere to type
+  it, and so is one encrypted with AES, as programs write since PDF 1.6. The permissions
+  of a locked file are not looked at. A locked file that has lost its end cannot be read.
 - A stream that leaves out its end marker is marked as damaged though all of it is shown, and
   overwritten RunLength data is not noticed by the filter itself.
 - Lines have PDF's default ends and limit for pointed corners only, and are never dashed

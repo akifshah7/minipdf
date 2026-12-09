@@ -36,8 +36,8 @@ at once and scrolls through it faster than a key repeats.
 
 | Folder | Contents |
 | --- | --- |
-| `src/base` | file mapping, Flate decompression, points and matrices, UTF-8 |
-| `src/pdf` | lexer, parser, objects, document, repair, filters, encodings, CMaps and ToUnicode maps, fonts, content interpreter, text extraction, search |
+| `src/base` | file mapping, Flate decompression, MD5 and RC4, points and matrices, UTF-8 |
+| `src/pdf` | lexer, parser, objects, document, repair, filters, the keys of locked files (`crypt`), encodings, CMaps and ToUnicode maps, fonts, content interpreter, text extraction, search |
 | `src/font` | the built-in font, the glyph list (glyph name to character) and the metrics of the 14 standard fonts; the reader of TrueType font programs (`truetype`) and the outlines it gives (`outline`), which is also how a page's paths are kept; the `*_data.inc` files are made by `scripts/make_font_tables.py` |
 | `src/render` | rasterizer, pixmap (and PNG/PPM output), outlines made into polygons (`flatten`), lines made into shapes (`stroke`), glyph cache, page renderer |
 | `src/view` | viewer state, page fitting, caches |
@@ -57,8 +57,8 @@ at once and scrolls through it faster than a key repeats.
   `PageContent::warnings`): a wrong stream length, a loop in the page tree, an unknown operator.
 - `PdfError` is thrown only when there is nothing sensible to continue with. It is caught at two
   places: opening a file, and reading one page. `NotSupported` is the kind of `PdfError` for a
-  sound file that uses something minipdf cannot read yet (encryption, the filters that only
-  images use); repair is never tried on those.
+  sound file that uses something minipdf cannot read yet (a password, encryption other than
+  RC4, the filters that only images use); repair is never tried on those.
 - A failure is always shown as one, never as an empty page. A file that cannot be opened gives a
   notice in the window; a page that cannot be shown gives a notice on the page, and the pages
   around it still work; a page whose content is damaged part way is shown as far as it goes,
@@ -67,6 +67,60 @@ at once and scrolls through it faster than a key repeats.
   chains, page-tree depth, saved graphics states, cross-reference sizes.
 - Nothing is guessed silently. Content the viewer cannot draw yet is counted and reported by
   `dump`, never dropped without a trace.
+
+**Bytes before the header** (`Document::readHeader`). A file may have other bytes in front of
+`%PDF`: a mail header, or the response headers of a web server saved with the download. The
+header is looked for in the first 64 KB (`kHeaderSearch`), and every offset the file gives
+counts from where it is found (`Document::base_`), so such a file reads exactly as the file
+without those bytes does and gets no warning. PDF readers have long allowed 1024 bytes there;
+a server's headers run to a few thousand, which is why it is more. It is not the whole file,
+so that a file of another kind that merely holds a PDF further in (an archive, a disk image)
+is refused as no PDF file and not opened as whatever its first PDF and the bytes after it
+make, and so that a large file of another kind is not read through to be refused.
+
+**Locked files** (`pdf/crypt`, `base/md5`, `base/rc4`, `Document::readEncryption`). A file can
+be encrypted: its trailer names an encryption dictionary, and every string and every stream
+in the file is encrypted with a key of the object it is in. Most such files have an empty
+user password. They are locked against printing or changing, which is what the owner
+password is for, and are meant to be read by anyone; those open like any other file, with
+nothing asked. What is read is PDF's standard security handler in its first two forms, both
+RC4: revision 2 with a key of 40 bits, and revision 3 with 40 to 128. MD5, which makes the
+keys, and RC4 are written here, like the decompression. What is decided here:
+
+- *The key is made once, when the file is opened*: from the empty password, `/O`, `/P` and
+  the first string of the trailer's `/ID`, and it is checked against `/U`. Where it does not
+  fit, the file has a user password and is refused with that reason, since there is nowhere
+  to type one yet. The later forms (versions 4 and 5, which are AES) and other security
+  handlers are refused by what they are. All of these are `NotSupported`.
+- *Strings are decrypted when their object is read from the file* (`readObjectAt`), with the
+  key of that object, so everything above sees plain objects and nothing else in the viewer
+  knows about locks. Stream data stays in the mapped file as before: a stream carries its
+  key, and `Document::streamData` undoes the encryption before the filters. Objects inside
+  an object stream are not encrypted one by one, since the stream is; the encryption
+  dictionary, the trailer and cross-reference streams are not encrypted at all.
+- *The permissions are not looked at.* `/P` says whether printing, copying and changing are
+  allowed. The viewer shows the pages, and `text` prints their text, whatever it says.
+- *A damaged locked file* is repaired like any other as long as its trailer is found:
+  reading through the file gives the trailer's `/Encrypt` and `/ID`, and the key is made
+  before any object stream is opened. With the end of the file lost there is no `/ID` and
+  no key. Where the encryption dictionary is still in the file, the file says that (`... the
+  end of the file, which holds part of what is needed to read it, is lost`); where that is
+  lost as well, nothing left says that the file is encrypted, and its pages fail one by
+  one with content that cannot be read.
+- `info` has a line `encrypted` that says how the file is locked and that it opened without
+  a password. The window says nothing: there is nothing for the reader to do.
+
+**A stream whose length is wrong** (`findStreamEnd` in `pdf/repair`). A stream says how long
+its data is, and the keyword `endstream` follows the data. Where `/Length` is no number, or
+`endstream` is not where it leads, the end is looked for: the data ends at the next
+`endstream` after which the object ends, which is `endobj`, the header of the next object
+(some programs leave `endobj` out), the cross-reference data or the end of the file. That is
+asked because the word can stand in the data itself: a page of text about PDF says
+`endstream`, and taking the first one of all cut such a page off at that word. Where none of
+the first 64 is followed that way, the first is taken, so that a file of streams that never
+end properly is not read through once for each of them. The object gets a warning in `info`
+and the page none, since all of it is there. A length that is right is used as it is,
+whatever the data holds. Reading through a file for repair skips stream data the same way.
 
 **Compressed files.** Three things in a file can be Flate-compressed, and all go through
 `Document::streamData`, the one place stream data is handed out:
@@ -142,8 +196,44 @@ two ways:
   charge of which copy of an object is current and which objects are deleted; wrong ones are
   replaced; objects the table does not mention are added.
 
+**An update that is cut off** (`Document::rebuild`). A file that was changed by adding to its
+end has the changed objects twice, and the last copy wins. When the end of such a file is
+lost, the last object in it is half there. A copy that the end of the file cuts off (the
+object itself, or the data of its stream), or one in the damaged part of an object stream,
+does not take the place of a whole copy before it: the object is read as it was before the
+change. A page goes back as a whole: where its new page object is there and the new content
+it names is cut off, the page object goes back to its earlier copy as well, which names the
+content the page had. So a page whose new version is cut off is shown as it was, whole, and
+not as a notice or as the top of the new one. Nothing of that is silent: `info` lists each
+object taken from an earlier copy and why, `dump` says it of the page, and the window has a
+strip under the page (`Page 3: the newest version of this page in the file cannot be read
+whole; this is the one before it.`). The page is not called damaged, since what is shown is a
+whole page. What is decided here:
+
+- *The whole old page before half the new one.* The part of a changed page that did arrive is
+  not shown where an earlier version of the page is in the file. An object with no earlier
+  copy is used as far as it goes, as it always was: a page that is new and cut off shows what
+  is left of it, under a strip that calls it damaged.
+- *Object by object, and page by page.* Each object goes back by itself, so the objects of the
+  update that are whole are used, and a file can come out part old and part new. Only a page
+  is kept in step with what it refers to, and only with its content.
+- *Only when the table is not used.* The file is read through, and this applies, when no
+  `startxref` is found in its last 2048 bytes. When fewer bytes than that of an update
+  follow the end of the file as it was before, the old `startxref` is still found, the old
+  table reads, and the file opens as it was before the update, with nothing said about the
+  update and none of its objects used.
+
 One consequence of reading objects on demand: `info` lists the problems met so far, so damage to
 a page that has not been read yet is not in it.
+
+A page tree that loops (`Document::walkPages`). A kid may name a node the tree has been through
+already: its own parent, itself, the top of the tree. Every object is taken once, the first
+time the tree comes to it; a repeat is passed over with a warning and has no place among the
+pages, so the pages are the ones that are there, each once, and a page listed twice is there
+once. The catalog is where the tree hangs from and no part of it: a kid that names it is
+passed over the same way, and a catalog that names itself as its page tree has lost the
+tree, so the pages are found by reading through the file, as above. The tree is read 64
+nodes deep.
 
 A page the page tree lists but whose object cannot be read keeps its place, so the pages after it
 keep their numbers. A file in which no listed page can be read does not open. A page fails when
@@ -340,7 +430,7 @@ in, and then has a scroll position sideways as well. What is decided here:
 - *The strip* along the bottom of the frame names its page (`Page 3 is damaged: ...`), since
   several can be in the window. There is one strip: for the current page, or else for the
   first page in the window that has something to say, so that no damaged page is on screen
-  without it.
+  without it. It also says when a page is the version before one that is cut off.
 - The parsed content of the pages near the current one is kept (32 pages, or as many as are
   in the window when those are more).
 
@@ -914,8 +1004,8 @@ open.
   unnoticed; the data from elsewhere is what settles that the decoders are right. It is in
   `tests/filter_vectors.h` (`tests/make_filter_vectors.py` makes the file again): ASCII85 from
   Python; LZW and RunLength as two small PDF files written by ImageMagick, which, with the
-  one Ghostscript writes for the TrueType comparison, are the only PDF files in the tests that
-  the project's writer did not make; and from the filters of
+  one Ghostscript writes for the TrueType comparison and the five it writes for locked files,
+  are the only PDF files in the tests that the project's writer did not make; and from the filters of
   Ghostscript's PostScript interpreter every filter, LZW with `/EarlyChange` 0 and 1 through all
   code widths and a table that fills, and every predictor (TIFF and each PNG row filter) for
   samples of 1, 2, 4, 8 and 16 bits in one, three and four colours.
@@ -1052,6 +1142,18 @@ open.
   also reads `mkpdf columns`, whose first five pages are one page in the five orders and
   whose last two are the page with a figure, drawn across the columns and with each
   column whole.
+- `test_crypt` checks MD5 against the test suite of its standard and against Python's digests
+  around the ends of its blocks, RC4 against its known answers, and locked files two ways.
+  Files the writer locks, in each revision and key length, plain, compressed and packed,
+  with the encryption dictionary in the trailer or as an object of its own, must read like
+  the open file; damaged, they must be repaired like open ones or say why not. That alone
+  would prove little, since encrypting and decrypting are the same code. So five files that
+  Ghostscript wrote are kept whole in `tests/crypt_vectors.h` (`tests/make_crypt_vectors.py`
+  makes it again): one open, three locked in each form with an empty user password, which
+  must give the title and the text of the open one, and one with a user password, which
+  must be refused. And where Ghostscript is installed, `ctest` has it read the files that
+  `mkpdf --lock` writes, with the owner password too, which checks `/O`, and has it lock the
+  tour file itself for minipdf to read.
 - `cmake -S . -B build/asan -G Ninja -DMINIPDF_SANITIZE=ON` builds everything with
   AddressSanitizer and UndefinedBehaviorSanitizer; the tests should pass there too.
 - `test_viewer` checks the column as numbers and as pixels: where each page, edge and gap

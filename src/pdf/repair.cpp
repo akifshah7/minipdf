@@ -15,6 +15,33 @@ const int kMaxObjectNumber = (1 << 23) - 1;
 bool isRegular(uint8_t c) { return !isSpace(c) && !isDelimiter(c); }
 bool isDigit(uint8_t c) { return c >= '0' && c <= '9'; }
 
+// How many times the word "endstream" is looked at for the end of one stream
+// before the first is taken. A file of streams that never end properly would
+// otherwise be read through once for each of them.
+const int kMaxEndsTried = 64;
+
+// True when what stands at `p`, after an "endstream", is what follows the end
+// of a stream: "endobj", the header of the next object, the cross-reference
+// data, or the end of the file.
+bool objectEndsAt(const uint8_t* data, size_t size, size_t p) {
+    const std::string_view all(reinterpret_cast<const char*>(data), size);
+    while (p < size && isSpace(data[p])) ++p;
+    if (p == size) return true;
+    for (const std::string_view word : {"endobj", "xref", "trailer", "startxref"}) {
+        if (all.substr(p, word.size()) == word && (p + word.size() == size || !isRegular(data[p + word.size()]))) {
+            return true;
+        }
+    }
+    for (int number = 0; number < 2; ++number) {
+        const size_t digits = p;
+        while (p < size && isDigit(data[p])) ++p;
+        const size_t spaces = p;
+        while (p < size && isSpace(data[p])) ++p;
+        if (spaces == digits || p == spaces) return false;
+    }
+    return all.substr(p, 3) == "obj" && (p + 3 >= size || !isRegular(data[p + 3]));
+}
+
 // Given where the keyword "obj" starts, finds the "N G" before it. Returns
 // false when the keyword is not the end of an object header.
 bool headerBefore(const uint8_t* data, size_t size, size_t start, size_t keyword, FileScan::Found& out) {
@@ -66,6 +93,8 @@ ObjectKind kindOf(const Object& object, bool isStream) {
     }
     if (type.isName("Catalog")) return ObjectKind::Catalog;
     if (type.isName("Page")) return ObjectKind::Page;
+    // The dictionary of the standard security handler: the file is encrypted.
+    if (dict.get("Filter").isName("Standard") && dict.has("O") && dict.has("U")) return ObjectKind::Encryption;
     // Document information has no /Type; it is known by what it holds.
     if (type.isNull() && (dict.has("Producer") || dict.has("Creator") || dict.has("CreationDate"))) {
         return ObjectKind::Info;
@@ -112,6 +141,16 @@ size_t findStreamEnd(const uint8_t* data, size_t size, size_t dataStart, const O
     if (at == std::string_view::npos) {
         if (found) *found = false;
         return size;
+    }
+    // The word can stand in the data too, as in a page of text about PDF. The
+    // end is where the object ends after it; failing that, the first.
+    size_t next = at;
+    for (int tried = 0; tried < kMaxEndsTried && next != std::string_view::npos; ++tried) {
+        if (objectEndsAt(data, size, next + 9)) {
+            at = next;
+            break;
+        }
+        next = all.find("endstream", next + 9);
     }
     // The end of line before the keyword is not part of the data.
     if (at > dataStart && data[at - 1] == '\n') --at;
@@ -178,6 +217,7 @@ FileScan scanFile(const uint8_t* data, size_t size, size_t start) {
         if (!parsed) continue;
         const ObjectKind kind = kindOf(object, after.isKeyword("stream"));
         scan.objects.back().kind = kind;
+        scan.objects.back().cutOff = after.type == Tok::Eof;
         if (kind == ObjectKind::XrefStream) {
             const Dict trailer = trailerOf(object.asDict());
             for (const auto& [key, value] : trailer.items()) scan.trailer.set(key, value);
@@ -189,7 +229,9 @@ FileScan scanFile(const uint8_t* data, size_t size, size_t start) {
             size_t dataStart = after.end;
             if (dataStart < size && data[dataStart] == '\r') ++dataStart;
             if (dataStart < size && data[dataStart] == '\n') ++dataStart;
-            pos = findStreamEnd(data, size, dataStart, object.asDict().get("Length"), nullptr, nullptr);
+            bool ended = true;
+            pos = findStreamEnd(data, size, dataStart, object.asDict().get("Length"), nullptr, &ended);
+            scan.objects.back().cutOff = !ended;
         } else if (after.isKeyword("endobj")) {
             pos = after.end;
         }

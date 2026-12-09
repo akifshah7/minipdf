@@ -809,6 +809,9 @@ PageContent interpretPage(Document& doc, int pageIndex) {
         out.filters = data.filters;
         if (!data.problems.empty()) out.damage = data.problems.front();
         for (const std::string& problem : data.problems) out.warnings.push_back("the page is damaged: " + problem);
+        if (data.earlierVersion) {
+            out.earlier = "the newest version of this page in the file cannot be read whole; this is the one before it";
+        }
         Interpreter interpreter(doc, doc.page(pageIndex), out);
         interpreter.run(data.bytes);
     } catch (const PdfError& error) {
@@ -825,6 +828,8 @@ PageContent interpretPage(Document& doc, int pageIndex) {
         out.error = out.damage.empty() ? "nothing in its content could be read (" + out.warnings.front() + ")"
                                        : "nothing in its content could be read: " + out.damage;
     }
+    // Not a problem with what the page holds: an earlier version may well be blank.
+    if (!out.earlier.empty()) out.warnings.push_back(out.earlier);
     return out;
 }
 

@@ -6,8 +6,11 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "base/md5.h"
+#include "base/rc4.h"
 #include "deflate.h"
 #include "font/metrics.h"
+#include "pdf/crypt.h"
 #include "pdf/encoding.h"
 
 namespace pdfwriter {
@@ -75,25 +78,182 @@ std::string streamObject(const std::string& dictEntries, const std::string& data
            std::to_string(packed.data.size()) + " >>\nstream\n" + packed.data + "\nendstream";
 }
 
+std::string hexString(const std::string& bytes) {
+    static const char digits[] = "0123456789ABCDEF";
+    std::string out = "<";
+    for (char ch : bytes) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        out += digits[c >> 4];
+        out += digits[c & 15];
+    }
+    return out + ">";
+}
+
+// An object's text with its strings and the data of its stream encrypted.
+// The strings come out in hexadecimal; the data keeps its length.
+std::string encryptBody(const std::string& body, const std::string& key) {
+    using minipdf::rc4;
+    auto isWhite = [](char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == '\f' || c == '\0'; };
+    const bool stream = isStream(body);
+    std::string out;
+    size_t i = 0;
+    while (i < body.size()) {
+        const char c = body[i];
+        if (c == '%') {
+            while (i < body.size() && body[i] != '\n' && body[i] != '\r') out += body[i++];
+        } else if (c == '(') {
+            // A string in parentheses: what its escapes stand for is encrypted.
+            std::string bytes;
+            int depth = 1;
+            for (++i; i < body.size() && depth > 0; ++i) {
+                const char s = body[i];
+                if (s == '\\' && i + 1 < body.size()) {
+                    const char e = body[++i];
+                    if (e >= '0' && e <= '7') {
+                        int value = 0, digits = 0;
+                        while (digits < 3 && i < body.size() && body[i] >= '0' && body[i] <= '7') {
+                            value = value * 8 + (body[i++] - '0');
+                            ++digits;
+                        }
+                        --i;
+                        bytes += static_cast<char>(value);
+                    } else if (e == '\r') {
+                        if (i + 1 < body.size() && body[i + 1] == '\n') ++i;
+                    } else if (e != '\n') {
+                        bytes += e == 'n' ? '\n' : e == 'r' ? '\r' : e == 't' ? '\t' : e == 'b' ? '\b' : e == 'f' ? '\f' : e;
+                    }
+                } else if (s == '(') {
+                    ++depth;
+                    bytes += s;
+                } else if (s == ')') {
+                    if (--depth > 0) bytes += s;
+                } else if (s == '\r') {
+                    if (i + 1 < body.size() && body[i + 1] == '\n') ++i;
+                    bytes += '\n';
+                } else {
+                    bytes += s;
+                }
+            }
+            out += hexString(rc4(key, bytes));
+        } else if (c == '<' && i + 1 < body.size() && body[i + 1] == '<') {
+            out += "<<";
+            i += 2;
+        } else if (c == '<') {
+            std::string bytes;
+            int have = -1;
+            for (++i; i < body.size() && body[i] != '>'; ++i) {
+                const char h = body[i];
+                const int v = h >= '0' && h <= '9' ? h - '0' : h >= 'a' && h <= 'f' ? h - 'a' + 10 : h >= 'A' && h <= 'F' ? h - 'A' + 10 : -1;
+                if (v < 0) continue;
+                if (have < 0) {
+                    have = v;
+                } else {
+                    bytes += static_cast<char>(have * 16 + v);
+                    have = -1;
+                }
+            }
+            if (have >= 0) bytes += static_cast<char>(have * 16);
+            ++i;
+            out += hexString(rc4(key, bytes));
+        } else if (stream && body.compare(i, 6, "stream") == 0 && i > 0 && (isWhite(body[i - 1]) || body[i - 1] == '>') &&
+                   i + 6 < body.size() && (body[i + 6] == '\n' || body[i + 6] == '\r')) {
+            // The data: from after the end of line to before the one in front of "endstream".
+            size_t from = i + 6;
+            if (body[from] == '\r') ++from;
+            if (from < body.size() && body[from] == '\n') ++from;
+            size_t to = body.size() - 9;
+            if (to > from && body[to - 1] == '\n') --to;
+            if (to > from && body[to - 1] == '\r') --to;
+            out += body.substr(i, from - i) + rc4(key, body.substr(from, to - from)) + body.substr(to);
+            break;
+        } else {
+            out += c;
+            ++i;
+        }
+    }
+    return out;
+}
+
+// What a locked file needs beside its objects.
+struct Locked {
+    std::string key;         // of the file; empty when it is not locked
+    std::string dictionary;  // the encryption dictionary
+    std::string id;          // the trailer's /ID entry
+};
+
+Locked lockFor(const Lock& lock, const std::vector<std::string>& bodies) {
+    using namespace minipdf;
+    Locked out;
+    if (lock.revision == 0) return out;
+    pdf::StandardSecurity s;
+    s.revision = lock.revision;
+    s.keyBytes = lock.revision == 2 ? 5 : lock.keyBits / 8;
+    s.permissions = lock.permissions;
+    // The file's name for itself: any 16 bytes, here made from what is in it.
+    std::string all;
+    for (const std::string& body : bodies) all += body;
+    s.fileId = md5String(all);
+
+    // /O is the user password, encrypted with a key made from the owner's.
+    const size_t n = static_cast<size_t>(s.keyBytes);
+    std::string digest = md5String(pdf::padPassword(lock.ownerPassword.empty() ? lock.userPassword : lock.ownerPassword));
+    if (s.revision >= 3) {
+        for (int i = 0; i < 50; ++i) digest = md5String(digest);
+    }
+    const std::string ownerKey = digest.substr(0, n);
+    s.owner = rc4(ownerKey, pdf::padPassword(lock.userPassword));
+    if (s.revision >= 3) {
+        for (int round = 1; round <= 19; ++round) {
+            std::string turned = ownerKey;
+            for (char& c : turned) c = static_cast<char>(static_cast<unsigned char>(c) ^ round);
+            s.owner = rc4(turned, s.owner);
+        }
+    }
+    out.key = pdf::fileKey(s, lock.userPassword);
+    s.user = pdf::userEntry(s, out.key);
+
+    const bool longKey = s.keyBytes != 5;
+    out.dictionary = "<< /Filter /Standard /V " + std::string(longKey ? "2" : "1") + " /R " + std::to_string(s.revision) +
+                     (longKey ? " /Length " + std::to_string(s.keyBytes * 8) : std::string()) + " /O " + hexString(s.owner) +
+                     " /U " + hexString(s.user) + " /P " + std::to_string(s.permissions) + " >>";
+    out.id = "/ID [" + hexString(s.fileId) + " " + hexString(s.fileId) + "]";
+    return out;
+}
+
 }  // namespace
 
 std::string RawPdf::build(int root, const std::string& trailerEntries, const Layout& layout) const {
+    const Locked locked = lockFor(layout.lock, bodies_);
+    // An object as it goes into the file: encrypted with its own key when the file is locked.
+    auto stored = [&](size_t number, const std::string& body) {
+        if (locked.key.empty()) return body;
+        return encryptBody(body, minipdf::pdf::objectKey(locked.key, static_cast<int>(number), 0));
+    };
     if (!layout.objectStreams) {
         std::string out = "%PDF-1.4\n%\xE2\xE3\xCF\xD3\n";
         std::vector<size_t> offsets;
         for (size_t i = 0; i < bodies_.size(); ++i) {
             offsets.push_back(out.size());
-            out += std::to_string(i + 1) + " 0 obj\n" + bodies_[i] + "\nendobj\n";
+            out += std::to_string(i + 1) + " 0 obj\n" + stored(i + 1, bodies_[i]) + "\nendobj\n";
+        }
+        // The encryption dictionary is the one object that is not encrypted.
+        std::string lockEntries;
+        if (!locked.key.empty() && layout.lock.direct) {
+            lockEntries = " /Encrypt " + locked.dictionary + " " + locked.id;
+        } else if (!locked.key.empty()) {
+            offsets.push_back(out.size());
+            out += std::to_string(offsets.size()) + " 0 obj\n" + locked.dictionary + "\nendobj\n";
+            lockEntries = " /Encrypt " + std::to_string(offsets.size()) + " 0 R " + locked.id;
         }
         const size_t xref = out.size();
-        out += "xref\n0 " + std::to_string(bodies_.size() + 1) + "\n0000000000 65535 f \n";
+        out += "xref\n0 " + std::to_string(offsets.size() + 1) + "\n0000000000 65535 f \n";
         for (size_t offset : offsets) {
             char line[32];
             std::snprintf(line, sizeof line, "%010zu 00000 n \n", offset + static_cast<size_t>(layout.offsetError));
             out += line;
         }
-        out += "trailer\n<< /Size " + std::to_string(bodies_.size() + 1) + " /Root " + std::to_string(root) + " 0 R " +
-               trailerEntries + " >>\nstartxref\n" + std::to_string(xref) + "\n%%EOF\n";
+        out += "trailer\n<< /Size " + std::to_string(offsets.size() + 1) + " /Root " + std::to_string(root) + " 0 R " +
+               trailerEntries + lockEntries + " >>\nstartxref\n" + std::to_string(xref) + "\n%%EOF\n";
         return out;
     }
 
@@ -115,10 +275,11 @@ std::string RawPdf::build(int root, const std::string& trailerEntries, const Lay
         xrefFilters[0].columns = static_cast<int>(rowSize);
     }
     std::vector<Place> places(bodies_.size() + 1);
-    auto write = [&](size_t number, const std::string& body) {
+    // Objects inside an object stream are encrypted with the stream, not one by one.
+    auto write = [&](size_t number, const std::string& body, bool asItIs = false) {
         if (places.size() <= number) places.resize(number + 1);
         places[number] = {1, out.size(), 0};
-        out += std::to_string(number) + " 0 obj\n" + body + "\nendobj\n";
+        out += std::to_string(number) + " 0 obj\n" + (asItIs ? body : stored(number, body)) + "\nendobj\n";
     };
     size_t nextNumber = bodies_.size() + 1;
     std::vector<size_t> waiting;  // objects for the next object stream
@@ -146,6 +307,16 @@ std::string RawPdf::build(int root, const std::string& trailerEntries, const Lay
         if (static_cast<int>(waiting.size()) >= layout.objectsPerStream) flush();
     }
     flush();
+    // The encryption dictionary stays out of the object streams and is not
+    // encrypted; neither is the cross-reference stream.
+    std::string lockEntries;
+    if (!locked.key.empty() && layout.lock.direct) {
+        lockEntries = " /Encrypt " + locked.dictionary + " " + locked.id;
+    } else if (!locked.key.empty()) {
+        const size_t number = nextNumber++;
+        write(number, locked.dictionary, true);
+        lockEntries = " /Encrypt " + std::to_string(number) + " 0 R " + locked.id;
+    }
 
     // The cross-reference stream: one row for each object, with its kind and
     // two numbers, as /W says: 1, 4 and 2 bytes.
@@ -163,7 +334,7 @@ std::string RawPdf::build(int root, const std::string& trailerEntries, const Lay
         rows += static_cast<char>(place.second);
     }
     const std::string entries = "/Type /XRef /Size " + std::to_string(places.size()) + " /W [1 4 2] /Root " +
-                                std::to_string(root) + " 0 R " + trailerEntries;
+                                std::to_string(root) + " 0 R " + trailerEntries + lockEntries;
     out += std::to_string(xrefNumber) + " 0 obj\n" + streamObject(entries, rows, xrefFilters) +
            "\nendobj\nstartxref\n" + std::to_string(xrefOffset) + "\n%%EOF\n";
     return out;

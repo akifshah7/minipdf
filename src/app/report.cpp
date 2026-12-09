@@ -79,6 +79,7 @@ void printDocumentInfo(Viewer& viewer, std::ostream& out) {
     if (doc.rebuilt()) out << "found by reading through the file\n";
     else out << plural(static_cast<size_t>(doc.xrefSections()), "cross-reference section", "cross-reference sections") << "\n";
     out << "trailer   " << pdf::Object::dict(doc.trailer()).repr(1) << "\n";
+    if (!doc.encryption().empty()) out << "encrypted " << doc.encryption() << "\n";
     for (const char* key : {"Title", "Author", "Subject", "Creator", "Producer"}) {
         const std::string value = doc.info(key);
         if (value.empty()) continue;

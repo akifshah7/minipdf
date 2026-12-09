@@ -20,6 +20,24 @@ std::string num(double v);
 // A literal string with the characters that need it escaped.
 std::string literal(const std::string& text);
 
+// Locking a file with PDF's standard security handler and RC4, as programs
+// did up to PDF 1.5: every string and every stream is encrypted with a key
+// made from the user password and the file's own entries. A file with an
+// empty user password opens without one being asked for; it is the owner
+// password that the lock is about.
+struct Lock {
+    // 0 leaves the file open. 2 is the first form, with a 40-bit key; 3 the
+    // second, with a key of 40 to 128 bits.
+    int revision = 0;
+    int keyBits = 40;
+    std::string userPassword;
+    std::string ownerPassword = "owner";
+    int permissions = -4;  // /P: everything allowed
+    // Write the encryption dictionary into the trailer instead of as an
+    // object of its own, which is how most programs write it.
+    bool direct = false;
+};
+
 // How the objects are laid out in the file.
 struct Layout {
     // PDF 1.5: every object that is not a stream goes into an object stream,
@@ -37,6 +55,7 @@ struct Layout {
     // A mistake to make on purpose: added to every offset in the
     // cross-reference data.
     int offsetError = 0;
+    Lock lock;
 };
 
 // The lowest level: numbered objects, the cross-reference data and the

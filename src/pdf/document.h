@@ -66,6 +66,9 @@ public:
     int objectsInUse() const;
     // How many of the objects in use are packed inside object streams.
     int packedObjects() const;
+    // For a file that is encrypted: how, and that it opened without a
+    // password. Empty for a file that is not.
+    const std::string& encryption() const { return encryption_; }
 
     int pageCount() const { return static_cast<int>(pages_.size()); }
     const Page& page(int index) const { return pages_[static_cast<size_t>(index)]; }
@@ -94,6 +97,9 @@ public:
         size_t storedBytes = 0;             // what the streams take up in the file
         std::vector<std::string> filters;   // the filters the streams are packed with
         std::vector<std::string> problems;  // why part of the content is missing or in doubt
+        // The page or its content is read from an earlier copy in the file,
+        // because the newest cannot be read whole (see earlierCopyUsed).
+        bool earlierVersion = false;
     };
     // Throws PdfError when the content cannot be read at all. When only part
     // of it can, that part is returned with `problems` filled.
@@ -104,6 +110,11 @@ public:
 
     // An entry of the document information dictionary as UTF-8.
     std::string info(std::string_view key);
+
+    // True when the object is read from an earlier copy in the file because
+    // its newest copy is cut off or in the damaged part of an object stream,
+    // as the last objects of an update are when the end of the file is lost.
+    bool earlierCopyUsed(int num) const;
 
     // Problems that were worked around while reading.
     const std::vector<std::string>& warnings() const { return warnings_; }
@@ -118,6 +129,8 @@ private:
         bool known = false;   // set by some cross-reference section
         bool inUse = false;
         bool packed = false;  // kept inside an object stream
+        // Not the newest copy in the file: that one cannot be read whole.
+        bool earlier = false;
         uint8_t state = 0;    // 0 not loaded, 1 loading, 2 loaded
         Object object;
     };
@@ -136,6 +149,12 @@ private:
     Object readXrefStream(size_t pos, int num);
     size_t findStartXref() const;
     bool findCatalog();
+    // Reads the encryption dictionary and makes the file's key from the
+    // empty user password. Throws NotSupported when the file cannot be
+    // opened that way. `trailer` is where the file's /ID is.
+    void readEncryption(const Object& dict, const Dict& trailer);
+    Object decrypted(const Object& o, std::string_view key) const;
+    bool isCatalog(const Object& ref) const;
     void readPages();
     void walkPages(const Object& node, Inherited inherited, int depth, std::vector<bool>& visited);
     void addPage(const Object& nodeRef, const Object& node, const Inherited& inherited);
@@ -171,6 +190,9 @@ private:
     std::list<std::pair<int, std::shared_ptr<const PackedObjects>>> objectStreams_;
     size_t objectStreamBytes_ = 0;
     Object trailer_;
+    std::string fileKey_;     // of an encrypted file; empty for one that is not
+    int encryptNum_ = 0;      // the encryption dictionary's own object: its strings are not encrypted
+    std::string encryption_;
     Object catalog_;
     std::vector<Page> pages_;
     std::map<int, std::shared_ptr<const Font>> fonts_;

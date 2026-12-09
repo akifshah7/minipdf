@@ -242,6 +242,152 @@ TEST(repair_newest_copy_of_an_object_wins) {
     CHECK_EQ(pageText(*rebuilt, 0), std::string("new text\n"));
 }
 
+TEST(repair_update_that_is_cut_off_goes_back_to_the_copy_before) {
+    Writer w;
+    w.addPage().font("Helvetica", 12).text(72, 700, "old text");
+    w.addPage().font("Helvetica", 12).text(72, 700, "second page");
+    const std::string good = w.build();
+    const int page = Document::fromBytes(good)->page(0).ref.num, contents = contentObject(good, 0);
+    const std::string base = pdfwriter::withoutTrailer(good);
+
+    // The pieces of an update that changes the first page: its content
+    // written again under the same number or under a new one, and its page
+    // object written again to name the new one.
+    auto stream = [](int num, const std::string& text) {
+        const std::string content = "BT /F1 12 Tf 72 700 Td (" + text + ") Tj ET";
+        return std::to_string(num) + " 0 obj\n<< /Length " + std::to_string(content.size()) + " >>\nstream\n" + content +
+               "\nendstream\nendobj\n";
+    };
+    const int added = 90;
+    std::string newPage = good.substr(pdfwriter::objectStart(good, page),
+                                      pdfwriter::objectEnd(good, page) - pdfwriter::objectStart(good, page));
+    const std::string oldEntry = "/Contents " + std::to_string(contents) + " 0 R";
+    newPage.replace(newPage.find(oldEntry), oldEntry.size(), "/Contents " + std::to_string(added) + " 0 R");
+    const std::string newContent = stream(added, "new text"), sameNumber = stream(contents, "new text");
+    const std::string note = "the newest version of this page in the file cannot be read whole; this is the one before it";
+
+    struct Case {
+        std::string bytes;
+        const char* text;
+        std::string warning;   // of the document; empty when the newest copies are all whole
+    };
+    const std::string number = std::to_string(page), cutOff = " is cut off where the file ends; the copy before it is used";
+    const std::vector<Case> cases = {
+        // The whole update, without its table: the page is the new one.
+        {base + newContent + newPage, "new text\n", ""},
+        {base + sameNumber, "new text\n", ""},
+        // Cut inside the new page object, and right after its header.
+        {base + newContent + newPage.substr(0, newPage.size() / 2), "old text\n",
+         "object " + number + ": its newest copy in the file" + cutOff},
+        {base + newContent + newPage.substr(0, newPage.find("obj") + 3), "old text\n",
+         "object " + number + ": its newest copy in the file" + cutOff},
+        // Cut inside the new content, written under the old number.
+        {base + sameNumber.substr(0, sameNumber.find("(new") + 3), "old text\n",
+         "object " + std::to_string(contents) + ": its newest copy in the file" + cutOff},
+        // The new page object is whole and the content it names is cut.
+        {base + newPage + newContent.substr(0, newContent.find("(new") + 3), "old text\n",
+         "object " + number + ": its newest copy in the file has content (object 90) that is cut off where the file "
+                              "ends; the copy before it is used"},
+        // With the first table still in the file, and enough after it to be out of its reach.
+        {good + std::string(3000, '\n') + newContent + newPage.substr(0, newPage.size() / 2), "old text\n",
+         "object " + number + ": its newest copy in the file" + cutOff},
+    };
+    for (const Case& c : cases) {
+        auto doc = Document::fromBytes(c.bytes);
+        CHECK(doc->rebuilt());
+        CHECK_EQ(doc->pageCount(), 2);
+        PageContent first = interpretPage(*doc, 0);
+        CHECK(first.error.empty());
+        CHECK(first.damage.empty());
+        CHECK_EQ(extractText(first.list), std::string(c.text));
+        CHECK_EQ(first.earlier, c.warning.empty() ? std::string() : note);
+        CHECK_EQ(anyWarning(first, note), !c.warning.empty());
+        CHECK_EQ(anyWarning(*doc, "the copy before it is used"), !c.warning.empty());
+        if (!c.warning.empty()) CHECK(anyWarning(*doc, c.warning));
+        CHECK_EQ(doc->earlierCopyUsed(page) || doc->earlierCopyUsed(contents), !c.warning.empty());
+        // The other page is as it was and says nothing.
+        PageContent second = interpretPage(*doc, 1);
+        CHECK_EQ(extractText(second.list), std::string("second page\n"));
+        CHECK(second.earlier.empty() && second.warnings.empty());
+    }
+
+    // A page that was blank before is blank again, and that is no failure.
+    RawPdf blank;
+    const int catalog = blank.add("<< /Type /Catalog /Pages 2 0 R >>");
+    blank.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    blank.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] >>");
+    auto wasBlank = Document::fromBytes(pdfwriter::withoutTrailer(blank.build(catalog)) +
+                                        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Conte");
+    PageContent empty = interpretPage(*wasBlank, 0);
+    CHECK(empty.error.empty());
+    CHECK(empty.list.order.empty());
+    CHECK_EQ(empty.earlier, note);
+
+    // In the window the page has a strip that says so; it is not called damaged.
+    TempFile file("viewer_earlier_copy.pdf", cases[2].bytes);
+    Viewer v;
+    std::string error;
+    CHECK(v.open(file.path, &error));
+    v.setViewport(400, 500);
+    CHECK_EQ(v.frame().at(0, 499), 0xFF9A2A2Au);
+    CHECK_EQ(v.title(), std::string("viewer_earlier_copy.pdf - page 1 of 2 - minipdf"));
+    v.goToPage(1);
+    CHECK(v.frame().at(0, 499) != 0xFF9A2A2Au);
+    ScriptResult r = script("open " + file.path + "; dump; text; find old");
+    CHECK(r.ok);
+    CHECK(contains(r.out, "  warnings   " + note + "\n"));
+    CHECK(contains(r.out, "old text\n"));
+}
+
+TEST(repair_update_cut_off_inside_an_object_stream_goes_back_too) {
+    const std::string fonts = std::string("/Resources << /Font << ") + standardFonts() + ">> >>";
+    auto content = [](const std::string& text) { return "BT /F1 12 Tf 72 700 Td (" + text + ") Tj ET"; };
+    RawPdf old;
+    const int catalog = old.add("<< /Type /Catalog /Pages 2 0 R >>");
+    old.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    old.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R " + fonts + " >>");
+    old.addStream("", content("old text"));
+    const std::string base = pdfwriter::withoutTrailer(old.build(catalog));
+
+    // The update as a newer program writes it: the changed page object in an
+    // object stream (number 6, with the catalog and the page tree as they
+    // were), and the new content next to it.
+    RawPdf update;
+    update.add("<< /Type /Catalog /Pages 2 0 R >>");
+    update.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    update.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R " + fonts + " >>");
+    update.addStream("", content("old text"));
+    update.addStream("", content("new text"));
+    for (bool compressed : {true, false}) {
+        pdfwriter::Layout layout;
+        layout.objectStreams = true;
+        layout.compressStructure = compressed;
+        const std::string packed = update.build(1, "", layout);
+        auto piece = [&](int num) {
+            return packed.substr(pdfwriter::objectStart(packed, num),
+                                 pdfwriter::objectEnd(packed, num) - pdfwriter::objectStart(packed, num));
+        };
+        const std::string newContent = piece(5), objects = piece(6);
+
+        auto whole = Document::fromBytes(base + newContent + objects);
+        CHECK_EQ(pageText(*whole, 0), std::string("new text\n"));
+        CHECK(!whole->earlierCopyUsed(3));
+
+        // Cut inside the page object, which is the last in the stream.
+        const size_t at = compressed ? objects.size() - 30 : objects.find("/Contents 5 0 R") + 8;
+        auto cut = Document::fromBytes(base + newContent + objects.substr(0, at));
+        CHECK(cut->rebuilt());
+        PageContent page = interpretPage(*cut, 0);
+        CHECK(page.error.empty());
+        CHECK_EQ(extractText(page.list), std::string("old text\n"));
+        CHECK(!page.earlier.empty());
+        CHECK(cut->earlierCopyUsed(3));
+        CHECK(!cut->earlierCopyUsed(2));
+        CHECK(anyWarning(*cut, "object 3: its newest copy in the file is in the damaged part of object stream 6; "
+                               "the copy before it is used"));
+    }
+}
+
 TEST(repair_does_not_take_stream_data_for_objects) {
     // Page content that spells out objects, a trailer and a stream of its own.
     const std::string trap = "BT /F1 12 Tf 72 700 Td (real page) Tj ET\n"
