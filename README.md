@@ -294,6 +294,48 @@ the current page is the one most in view:
     ./build/minipdf --no-window scratch/tour.pdf -e "resize 520 660; scroll 450; screenshot scratch/window.png; text"
     ./build/minipdf --no-window scratch/tour.pdf -e 'find turned; find "crop box"'
 
+`text` takes a list of pages as well: `text 10-14` or `text 1-3,7` prints the text of those
+pages one after the other, wherever the window is, and leaves the current page as it was:
+
+    ./build/minipdf --no-window scratch/columns.pdf -e "text 6-8"
+
+`save` takes a list of pages too, before the file: `save 10-14 scratch/page.png 100` writes
+a picture for each of those pages, with the page's number put into the name before its
+ending (`page-10.png` to `page-14.png`; in a document of a hundred pages or more
+`page-010.png`, so that the files sort in the order of the pages), and prints each name:
+
+    ./build/minipdf --no-window scratch/columns.pdf -e "save 6-8 scratch/columns.png 100"
+
+`extract PAGES FILE` writes some of the pages as a PDF file of their own: one page, a range
+or a list of them, as in `12`, `10-14` or `1-3,7`. With `--no-window` no window opens, so
+this is how to take pages out of a file from the command line:
+
+    ./build/mkpdf book 20 scratch/book.pdf
+    ./build/minipdf --no-window scratch/book.pdf -e "extract 10-14 scratch/part.pdf"
+
+The pages are copied as they are in the file, with the fonts and everything else they use
+and nothing of the other pages, so they show in the new file what they show in the old one.
+The new file is an ordinary open one whatever the old one is (packed, locked or damaged). It
+keeps the document's title and author but not its bookmarks, and a link to a page that was
+not taken leads nowhere. The command prints what it wrote and what it left out, and it will
+not write over the file that is open.
+
+`highlight PAGES TEXT FILE` marks some text with a highlighter and saves that into the PDF,
+so that it shows in any other viewer too. The text is looked for on the pages given, as
+`find` looks for it (whichever case its letters are in, across a line break, inside longer
+words), and every place that has it is marked; several words go in double quotes:
+
+    ./build/minipdf --no-window scratch/book.pdf -e 'highlight 12 "cross-reference table" scratch/marked.pdf'
+
+It prints the places it marked and what it wrote. The new file is the old one, byte for
+byte, with the highlights added after its end, so its bookmarks, forms and whatever else
+it has stay as they are, and a locked file stays locked. FILE may be the file that is open,
+which then gets the highlights itself; a place that is highlighted already is not marked
+again, and several `highlight` commands that write one file leave it with all their
+highlights. minipdf does not draw annotations yet, so its own window and `save` do not show
+the highlights it has written; other viewers do. The command fails, and writes nothing, when
+the text is not on those pages, and for a file that is damaged or locked against notes.
+
 `--no-window` needs no display. `./build/minipdf --help` lists all
 commands. Without a real screen, run the window under `xvfb-run -a`.
 

@@ -161,6 +161,10 @@ Object Document::decrypted(const Object& o, std::string_view key) const {
     return o;
 }
 
+std::string Document::keyFor(int num, int gen) const {
+    return fileKey_.empty() ? std::string() : objectKey(fileKey_, num, gen);
+}
+
 bool Document::findCatalog() {
     catalog_ = get(trailer(), "Root");
     const Object& pages = catalog_.asDict().get("Pages");
@@ -506,6 +510,7 @@ void Document::correctOffsets() {
         ++added;
     }
 
+    corrected_ = misplaced > 0 || added > 0;
     if (misplaced > 0) {
         std::string message = plural(misplaced, "object is", "objects are") +
                               " not where the cross-reference data says; ";
@@ -572,9 +577,14 @@ void Document::readXref() {
             warn("the cross-reference sections loop back on themselves");
             break;
         }
-        const Object trailer = readXrefSection(pos);
+        bool isStream = false;
+        const Object trailer = readXrefSection(pos, &isStream);
         ++xrefSections_;
-        if (trailer_.isNull()) trailer_ = trailer;
+        if (trailer_.isNull()) {
+            trailer_ = trailer;
+            xrefOffset_ = pos - base_;
+            xrefIsStream_ = isStream;
+        }
 
         // A file written for old and new programs alike has a table for the
         // old ones and, named by /XRefStm, a stream that adds the objects
@@ -595,11 +605,12 @@ void Document::readXref() {
 
 // Reads the cross-reference section at `pos`, a table or a stream, and
 // returns its trailer. Entries that a newer section already set are kept.
-Object Document::readXrefSection(size_t pos) {
+Object Document::readXrefSection(size_t pos, bool* isStream) {
     Lexer lexer(data_, size_, pos);
     const Token t = lexer.next();
     if (t.isKeyword("xref")) return readXrefTable(lexer);
     if (t.type == Tok::Int && t.i > 0 && t.i <= kMaxObjects && objectIsAt(data_, size_, pos, static_cast<int>(t.i))) {
+        if (isStream) *isStream = true;
         return readXrefStream(pos, static_cast<int>(t.i));
     }
     throw PdfError("there is no cross-reference table or stream where startxref points");
@@ -983,16 +994,21 @@ std::vector<std::string> Document::streamFilters(const Object& object) {
     return names;
 }
 
+std::string_view Document::storedData(const Object& object, std::string& storage) {
+    const Stream* stream = object.asStream();
+    if (!stream) return {};
+    const std::string_view data = viewOf(data_ + stream->offset, stream->length);
+    if (stream->key.empty()) return data;
+    storage = rc4(stream->key, data);
+    return storage;
+}
+
 std::string_view Document::streamData(const Object& object, std::string& storage, std::string* problem) {
     const Stream* stream = object.asStream();
     if (!stream) return {};
-    std::string_view data = viewOf(data_ + stream->offset, stream->length);
     // Encryption was the last thing done to the data, so it is undone first.
     std::string plain;
-    if (!stream->key.empty()) {
-        plain = rc4(stream->key, data);
-        data = plain;
-    }
+    std::string_view data = storedData(object, plain);
 
     // /Filter is one name or a list of them, undone in order; /DecodeParms
     // has the settings for each.

@@ -86,6 +86,10 @@ public:
     // `problem` says what is wrong; with no `problem` to fill, that is a
     // PdfError instead.
     std::string_view streamData(const Object& stream, std::string& storage, std::string* problem = nullptr);
+    // A stream's data as the file stores it, with its filters still on; only
+    // the encryption of a locked file is undone. The view points into the
+    // file or into `storage`.
+    std::string_view storedData(const Object& stream, std::string& storage);
     // The names of the stream's filters as the file gives them, in the order
     // they are undone.
     std::vector<std::string> streamFilters(const Object& stream);
@@ -116,6 +120,23 @@ public:
     // as the last objects of an update are when the end of the file is lost.
     bool earlierCopyUsed(int num) const;
 
+    // For an update that is added to the end of the file (pdf/highlight.h).
+    // The file as it is, with whatever comes before its header.
+    std::string_view bytes() const { return {reinterpret_cast<const char*>(data_), size_}; }
+    // Where the header is: every offset in the file counts from there.
+    size_t headerOffset() const { return base_; }
+    // The cross-reference section that the end of the file names: where it
+    // starts, and whether it is a stream rather than a table.
+    size_t xrefOffset() const { return xrefOffset_; }
+    bool xrefIsStream() const { return xrefIsStream_; }
+    // True when the cross-reference data is used as the file has it: it had
+    // neither to be rebuilt nor to be corrected, so that an update can name
+    // it as what came before.
+    bool xrefAsWritten() const { return !rebuilt_ && !corrected_; }
+    // The key that the strings and the stream of an object are encrypted
+    // with. Empty for a file that is not locked.
+    std::string keyFor(int num, int gen) const;
+
     // Problems that were worked around while reading.
     const std::vector<std::string>& warnings() const { return warnings_; }
     void warn(const std::string& message);
@@ -144,7 +165,7 @@ private:
 
     void readHeader();
     void readXref();
-    Object readXrefSection(size_t pos);
+    Object readXrefSection(size_t pos, bool* isStream = nullptr);
     Object readXrefTable(Lexer& lexer);
     Object readXrefStream(size_t pos, int num);
     size_t findStartXref() const;
@@ -184,6 +205,9 @@ private:
     int xrefSections_ = 0;
     bool rebuilt_ = false;
     bool offsetsChecked_ = false;  // the table has been checked against the file
+    bool corrected_ = false;       // and was wrong
+    size_t xrefOffset_ = 0;
+    bool xrefIsStream_ = false;
     std::unique_ptr<FileScan> scan_;
     std::vector<int> foundPages_;  // after a rebuild: the page objects, in file order
     // Unpacked object streams, most recently used first.

@@ -1,4 +1,4 @@
-#include "deflate.h"
+#include "base/deflate.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -8,7 +8,7 @@
 
 #include "base/inflate.h"
 
-namespace pdfwriter {
+namespace minipdf {
 
 namespace {
 
@@ -431,9 +431,9 @@ std::string deflate(const std::string& input, DeflateBlocks blocks) {
     } while (byteAt < size);
     w.toByte();
 
-    const uint32_t check = minipdf::adler32(data, size);
+    const uint32_t check = adler32(data, size);
     for (int shift = 24; shift >= 0; shift -= 8) out += static_cast<char>(check >> shift);
     return out;
 }
 
-}  // namespace pdfwriter
+}  // namespace minipdf

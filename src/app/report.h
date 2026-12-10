@@ -1,7 +1,10 @@
 #pragma once
 
 #include <ostream>
+#include <string>
 
+#include "pdf/search.h"
+#include "pdf/text.h"
 #include "view/viewer.h"
 
 namespace minipdf {
@@ -44,6 +47,11 @@ bool printOutlines(Viewer& viewer, int pageIndex, const std::string& name, int g
 // reason, when a page cannot be shown and so was not searched; the hits on
 // the other pages are printed all the same.
 bool printHits(Viewer& viewer, const std::string& word, std::ostream& out, std::string* error);
+
+// The heading of those lines and the line for one hit, without a line end:
+// `list` and `text` are the page's, and the page is counted from 0.
+std::string hitHeading();
+std::string hitLine(int pageIndex, const pdf::DisplayList& list, const pdf::PageText& text, const pdf::TextHit& hit);
 
 // How long opening the file took, and how long reading and drawing one page takes.
 void printTiming(Viewer& viewer, int pageIndex, std::ostream& out);

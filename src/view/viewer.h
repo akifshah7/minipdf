@@ -116,8 +116,9 @@ public:
     // ends of the document let it.
     void zoomBy(int steps);
 
-    // Pixels per point at which the current page is shown.
+    // Pixels per point at which the current page is shown, and any page.
     double scale() const;
+    double scaleOf(int index) const;
     // The width of the document's widest page as shown, in points.
     double widestPage() const { return widest_; }
 

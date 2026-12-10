@@ -24,6 +24,7 @@ pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
 
 # Everything except the window: parsing, fonts, drawing, viewer state.
 add_library(minipdf_core STATIC
+  src/base/deflate.cpp
   src/base/file.cpp
   src/base/inflate.cpp
   src/base/md5.cpp
@@ -37,14 +38,17 @@ add_library(minipdf_core STATIC
   src/pdf/crypt.cpp
   src/pdf/document.cpp
   src/pdf/encoding.cpp
+  src/pdf/extract.cpp
   src/pdf/filters.cpp
   src/pdf/font.cpp
+  src/pdf/highlight.cpp
   src/pdf/lexer.cpp
   src/pdf/object.cpp
   src/pdf/parser.cpp
   src/pdf/repair.cpp
   src/pdf/search.cpp
   src/pdf/text.cpp
+  src/pdf/write.cpp
   src/render/flatten.cpp
   src/render/glyphcache.cpp
   src/render/pixmap.cpp
@@ -67,7 +71,7 @@ add_executable(minipdf src/app/main.cpp)
 target_link_libraries(minipdf PRIVATE minipdf_app)
 
 # Test tools: a PDF writer and a program that writes sample files with it.
-add_library(pdfwriter STATIC tools/pdfwriter.cpp tools/deflate.cpp tools/encoders.cpp tools/ttfwriter.cpp
+add_library(pdfwriter STATIC tools/pdfwriter.cpp tools/encoders.cpp tools/ttfwriter.cpp
   tools/samplefont.cpp)
 target_include_directories(pdfwriter PUBLIC tools)
 target_link_libraries(pdfwriter PUBLIC minipdf_core)
@@ -97,6 +101,8 @@ add_executable(minipdf_tests
   tests/test_search.cpp
   tests/test_reading.cpp
   tests/test_crypt.cpp
+  tests/test_extract.cpp
+  tests/test_highlight.cpp
 )
 target_link_libraries(minipdf_tests PRIVATE minipdf_app pdfwriter)
 # The Flate code is all written here. Where zlib is installed, the tests also
@@ -510,3 +516,72 @@ add_test(NAME sample_find COMMAND minipdf --no-window ${CMAKE_BINARY_DIR}/sample
 set_tests_properties(sample_find PROPERTIES FIXTURES_REQUIRED sample
   PASS_REGULAR_EXPRESSION "     3    213.140   700.000   62.220   20.00  \"turned\".*17 hits on 3 pages \\(4 pages searched\\)")
 add_exit_1_test(truncated "find turned" "^10 hits on 2 pages (3 pages searched, 1 page could not be)" truncated_find)
+
+# Pages taken out of a file into a file of their own: pages 10 to 14 of a
+# book of 20 read in the new file as they do in the book, also where the book
+# is locked and packed, and the new file has nothing to work around.
+add_test(NAME extract_write COMMAND mkpdf book 20 ${CMAKE_BINARY_DIR}/extract-book.pdf)
+add_test(NAME extract_write_locked COMMAND mkpdf --lock 128 --packed book 20 ${CMAKE_BINARY_DIR}/extract-locked.pdf)
+set_tests_properties(extract_write extract_write_locked PROPERTIES FIXTURES_SETUP extract)
+add_test(NAME extract_pages COMMAND sh -c
+  "cd '${CMAKE_BINARY_DIR}' && m='$<TARGET_FILE:minipdf>' && $m --no-window extract-book.pdf -e 'text 10-14' > extract-book.txt && grep -q '^Chapter 10$' extract-book.txt && grep -q '^Chapter 14$' extract-book.txt && for f in extract-book extract-locked; do $m --no-window $f.pdf -e \"extract 10-14 $f-part.pdf\" | grep -q '^wrote .*: 5 pages (10-14 of 20), ' || exit 1; $m --no-window $f-part.pdf -e 'text 1-5; info' > $f-part-info.txt || exit 1; grep -q '^pages     5$' $f-part-info.txt && grep -q '^warnings  none$' $f-part-info.txt && ! grep -q -e '^encrypted' -e 'packed in object streams' -e 'reading through the file' $f-part-info.txt || { echo \"$f-part.pdf is not a sound file of five pages\"; exit 1; }; $m --no-window $f-part.pdf -e 'text 1-5' > $f-part.txt && cmp extract-book.txt $f-part.txt || exit 1; done")
+set_tests_properties(extract_pages PROPERTIES FIXTURES_REQUIRED extract)
+# Pictures of several pages in one go, a file for each: those of pages 10 to
+# 14 of the book are, byte for byte, those of the five pages taken out of it.
+add_test(NAME extract_pictures COMMAND sh -c
+  "cd '${CMAKE_BINARY_DIR}' && m='$<TARGET_FILE:minipdf>' && $m --no-window extract-book.pdf -e 'extract 10-14 extract-pics-part.pdf; save 10-14 extract-pics-book.ppm 50' | grep -c '^wrote ' | grep -q '^6$' || exit 1; $m --no-window extract-pics-part.pdf -e 'save 1-5 extract-pics-part.ppm 50' | grep -q '^wrote extract-pics-part-5.ppm: page 5, 425 x 550 pixels$' || exit 1; for n in 0 1 2 3 4; do cmp extract-pics-book-1$n.ppm extract-pics-part-$((n+1)).ppm || exit 1; done")
+set_tests_properties(extract_pictures PROPERTIES FIXTURES_REQUIRED extract)
+# What cannot be done says why, with exit status 1, and writes nothing.
+add_test(NAME extract_fail COMMAND sh -c
+  "cd '${CMAKE_BINARY_DIR}' && rm -f extract-none.pdf && m='$<TARGET_FILE:minipdf>' || exit 1; $m --no-window extract-book.pdf -e 'extract 18-22 extract-none.pdf' 2> extract-fail.txt; test $? -eq 1 || exit 1; grep -q '^minipdf: extract: there is no page 22; the file has 20$' extract-fail.txt || exit 1; $m --no-window extract-book.pdf -e 'extract 1-2 extract-book.pdf' 2> extract-fail.txt; test $? -eq 1 || exit 1; grep -q 'is the file that is open' extract-fail.txt || exit 1; test ! -e extract-none.pdf")
+set_tests_properties(extract_fail PROPERTIES FIXTURES_REQUIRED extract)
+
+# The new file is written by code that the viewer's own reader then reads,
+# and a mistake the two share would go round unnoticed. So Ghostscript reads
+# it as well: without a complaint about anything it had to repair, and with
+# the text it finds on those pages of the file they were taken from. The
+# pages of the sample files bring along a turned page, a crop box, embedded
+# TrueType fonts and composite fonts.
+if(GHOSTSCRIPT)
+  foreach(sample "book:10:14:book 20" "locked:10:14:--lock 128 --packed book 20" "tour:2:4:--flate tour" "truetype:1:1:truetype" "composite:1:1:--packed composite")
+    string(REGEX MATCH "^([^:]*):([^:]*):([^:]*):(.*)$" matched "${sample}")
+    set(name ${CMAKE_MATCH_1})
+    set(first ${CMAKE_MATCH_2})
+    set(last ${CMAKE_MATCH_3})
+    set(arguments ${CMAKE_MATCH_4})
+    add_test(NAME extract_ghostscript_${name} COMMAND sh -c
+      "cd '${CMAKE_BINARY_DIR}' && gs='${GHOSTSCRIPT}' && '$<TARGET_FILE:mkpdf>' ${arguments} gs-extract-${name}.pdf > /dev/null && '$<TARGET_FILE:minipdf>' --no-window gs-extract-${name}.pdf -e 'extract ${first}-${last} gs-extract-${name}-part.pdf' > /dev/null || exit 1; if \"$gs\" -dNOPAUSE -dBATCH -sDEVICE=nullpage gs-extract-${name}-part.pdf 2>&1 | grep -i -e 'were encountered' -e 'repaired or ignored' -e 'error'; then echo 'Ghostscript had to repair the new file'; exit 1; fi; \"$gs\" -q -dNOPAUSE -dBATCH -sDEVICE=txtwrite -sPDFPassword=owner -dFirstPage=${first} -dLastPage=${last} -sOutputFile=gs-extract-${name}.txt gs-extract-${name}.pdf > /dev/null 2>&1 && \"$gs\" -q -dNOPAUSE -dBATCH -sDEVICE=txtwrite -sOutputFile=gs-extract-${name}-part.txt gs-extract-${name}-part.pdf > /dev/null 2>&1 && test -s gs-extract-${name}.txt && cmp gs-extract-${name}.txt gs-extract-${name}-part.txt")
+  endforeach()
+endif()
+
+# Highlights: some text of two pages marked into a new file and then some
+# more into that file itself, which has to read as the book it was made
+# from, with one more cross-reference section each time and nothing to warn
+# of, and the same for a locked and packed file. Text that is not there
+# fails and writes nothing.
+add_test(NAME highlight_write COMMAND sh -c
+  "cd '${CMAKE_BINARY_DIR}' && m='$<TARGET_FILE:minipdf>' && $m --no-window extract-book.pdf -e 'text 1-20' > highlight-book.txt || exit 1; for f in extract-book extract-locked; do rm -f highlight-$f.pdf; $m --no-window $f.pdf -e \"highlight 10-11 chapter highlight-$f.pdf\" | grep -q \"^wrote highlight-$f.pdf: 2 highlights on 2 pages, \" || exit 1; $m --no-window highlight-$f.pdf -e \"highlight 10 manual highlight-$f.pdf\" | grep -q \"^wrote highlight-$f.pdf: [0-9]* highlights* on page 10, \" || exit 1; cmp -s -n $(wc -c < $f.pdf) $f.pdf highlight-$f.pdf || { echo \"highlight-$f.pdf does not start with $f.pdf\"; exit 1; }; $m --no-window highlight-$f.pdf -e 'info' > highlight-$f-info.txt || exit 1; grep -q '^pages     20$' highlight-$f-info.txt && grep -q '^warnings  none$' highlight-$f-info.txt && grep -q ', 3 cross-reference sections$' highlight-$f-info.txt || { echo \"highlight-$f.pdf is not a sound file of twenty pages\"; exit 1; }; $m --no-window highlight-$f.pdf -e 'text 1-20' | cmp - highlight-book.txt || exit 1; $m --no-window highlight-$f.pdf -e \"highlight 10 Chapter highlight-$f.pdf\" | grep -q 'is left as it is: no new highlight$' || exit 1; test ! -e highlight-$f.pdf.part || exit 1; done; $m --no-window extract-book.pdf -e 'highlight 10 zebra highlight-none.pdf' 2> highlight-fail.txt; test $? -eq 1 || exit 1; grep -q '^minipdf: highlight: \"zebra\" is not in the text of page 10$' highlight-fail.txt && test ! -e highlight-none.pdf")
+set_tests_properties(highlight_write PROPERTIES FIXTURES_REQUIRED extract)
+# minipdf does not draw the highlights it writes, and reads them with the
+# reader of the code that wrote them. So Ghostscript reads the files as
+# well and draws the pages: every highlight has to be on its text, as the
+# colour multiplied into the page, with nothing else on the page changed.
+if(GHOSTSCRIPT AND PYTHON3)
+  add_test(NAME highlight_ghostscript COMMAND ${PYTHON3} ${CMAKE_SOURCE_DIR}/tests/highlight_with_ghostscript.py
+    $<TARGET_FILE:minipdf> $<TARGET_FILE:mkpdf>)
+  set_tests_properties(highlight_ghostscript PROPERTIES
+    PASS_REGULAR_EXPRESSION "mkpdf book 20, page 12: 12 highlighted stretches.*mkpdf --lock 128 --packed book 20, page 7: 7 highlighted.*mkpdf --flate tour, page 3: 3 highlighted.*mkpdf truetype, page 1: 10 highlighted.*highlights show in Ghostscript where they were made")
+endif()
+
+# The pictures are PNG files packed by the project's own compressor, which
+# the tests unpack with the project's own decompressor. So ImageMagick, where
+# it is installed, reads them as well: each page of the sample file saved as
+# PNG has to be, pixel for pixel, the same page saved as PPM, which is the
+# pixels as they are.
+find_program(IMAGEMAGICK convert)
+message(STATUS "Tests have ImageMagick read the PNG files: ${IMAGEMAGICK}")
+if(IMAGEMAGICK)
+  add_test(NAME png_imagemagick COMMAND sh -c
+    "cd '${CMAKE_BINARY_DIR}' && '$<TARGET_FILE:minipdf>' --no-window sample-tour.pdf -e 'save 1-4 png-tour.png 100; save 1-4 png-tour.ppm 100' > /dev/null || exit 1; for n in 1 2 3 4; do '${IMAGEMAGICK}' png-tour-$n.png png-tour-$n-read.ppm && cmp png-tour-$n-read.ppm png-tour-$n.ppm || exit 1; test $(wc -c < png-tour-$n.png) -lt $(($(wc -c < png-tour-$n.ppm) / 10)) || { echo \"png-tour-$n.png is not much smaller than the pixels\"; exit 1; }; done")
+  set_tests_properties(png_imagemagick PROPERTIES FIXTURES_REQUIRED sample)
+endif()

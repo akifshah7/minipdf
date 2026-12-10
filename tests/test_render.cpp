@@ -2,6 +2,7 @@
 #include <string>
 #include <vector>
 
+#include "base/inflate.h"
 #include "check.h"
 #include "font/builtin.h"
 #include "font/metrics.h"
@@ -486,21 +487,74 @@ TEST(pixmap_png_is_well_formed) {
     CHECK_EQ(types.size(), size_t(3));
     CHECK(types.size() == 3 && types[0] == "IHDR" && types[1] == "IDAT" && types[2] == "IEND");
 
-    // The zlib stream: a header, one stored block, the Adler-32 of the rows.
+    // The zlib stream unpacks to the rows, each as it is (filter 0), and
+    // carries their checksum.
     const std::string rows = std::string("\0\x11\x22\x33\xff\xff\xff\xff\xff\xff", 10) +
                              std::string("\0\xff\xff\xff\xff\xff\xff\xaa\xbb\xcc", 10);
-    CHECK_EQ(data.size(), size_t(2 + 5 + 20 + 4));
-    CHECK_EQ(data.substr(0, 7), std::string("\x78\x01\x01\x14\x00\xeb\xff", 7));
-    CHECK_EQ(data.substr(7, 20), rows);
-    uint32_t s1 = 1, s2 = 0;
-    for (char ch : rows) {
-        s1 = (s1 + static_cast<uint8_t>(ch)) % 65521;
-        s2 = (s2 + s1) % 65521;
-    }
-    const std::string tail = data.substr(27);
-    CHECK_EQ(tail, std::string({static_cast<char>(s2 >> 8), static_cast<char>(s2), static_cast<char>(s1 >> 8), static_cast<char>(s1)}));
+    std::string unpacked;
+    const InflateResult result = inflateZlib(reinterpret_cast<const uint8_t*>(data.data()), data.size(), unpacked, 1000);
+    CHECK(result.complete && result.checksumPresent && result.checksumOk);
+    CHECK_EQ(result.consumed, data.size());
+    CHECK_EQ(unpacked, rows);
 
     CHECK_EQ(p.encode(true), std::string("P6\n3 2\n255\n") + std::string("\x11\x22\x33\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xaa\xbb\xcc", 18));
+}
+
+namespace {
+
+// The pixels of a PNG as this program writes them (8-bit RGB, one IDAT
+// chunk, rows unfiltered), three bytes each; empty when it is anything else.
+std::string pngPixels(const std::string& png, int w, int h) {
+    const auto big32 = [&](size_t i) {
+        return (static_cast<uint32_t>(static_cast<uint8_t>(png[i])) << 24) | (static_cast<uint32_t>(static_cast<uint8_t>(png[i + 1])) << 16) |
+               (static_cast<uint32_t>(static_cast<uint8_t>(png[i + 2])) << 8) | static_cast<uint8_t>(png[i + 3]);
+    };
+    std::string packed;
+    for (size_t pos = 8; pos + 12 <= png.size(); pos += 12 + big32(pos)) {
+        if (png.compare(pos + 4, 4, "IDAT") == 0) packed += png.substr(pos + 8, big32(pos));
+    }
+    std::string rows, pixels;
+    const InflateResult result = inflateZlib(reinterpret_cast<const uint8_t*>(packed.data()), packed.size(), rows, size_t(1) << 28);
+    const size_t stride = static_cast<size_t>(w) * 3 + 1;
+    if (!result.complete || !result.checksumOk || rows.size() != stride * static_cast<size_t>(h)) return {};
+    for (int y = 0; y < h; ++y) {
+        if (rows[static_cast<size_t>(y) * stride] != 0) return {};
+        pixels.append(rows, static_cast<size_t>(y) * stride + 1, stride - 1);
+    }
+    return pixels;
+}
+
+}  // namespace
+
+TEST(pixmap_png_is_compressed) {
+    // A page of text as a picture: the PNG holds every pixel and is a small
+    // part of the size of the pixels, which is what the PPM is.
+    const Pixmap page = renderOnePage(
+        onePagePdf("BT /F1 11 Tf 14 TL 72 720 Td (Running text, line after line, as a page of a manual has it.) Tj "
+                   "T* (The quick brown fox jumps over the lazy dog, and the dog does not mind.) Tj "
+                   "T* (0123456789 and a third line, so that the letters are of more than one row.) Tj ET "
+                   "0.2 0.4 0.8 rg 72 500 300 80 re f"),
+        100.0 / 72);
+    CHECK_EQ(page.w, 850);
+    CHECK_EQ(page.h, 1100);
+    const std::string png = page.encode(false), ppm = page.encode(true);
+    CHECK_EQ(ppm.size(), size_t(16 + 850 * 1100 * 3));
+    CHECK(pngPixels(png, page.w, page.h) == ppm.substr(16));
+    CHECK(png.size() < ppm.size() / 50);
+
+    // A picture with nothing to gain is stored, not made larger, and one of
+    // a single pixel and an empty one are still pictures.
+    Pixmap noisy(64, 48, 0);
+    const std::string bytes = noise(64 * 48 * 4, 11);
+    for (size_t i = 0; i < noisy.px.size(); ++i) {
+        noisy.px[i] = 0xFF000000u | (static_cast<uint32_t>(static_cast<uint8_t>(bytes[i * 4])) << 16) |
+                      (static_cast<uint32_t>(static_cast<uint8_t>(bytes[i * 4 + 1])) << 8) | static_cast<uint8_t>(bytes[i * 4 + 2]);
+    }
+    CHECK(pngPixels(noisy.encode(false), 64, 48) == noisy.encode(true).substr(13));
+    CHECK(noisy.encode(false).size() < size_t(64 * 48 * 3 + 48 + 120));
+    const Pixmap dot(1, 1, 0xFF336699);
+    CHECK_EQ(pngPixels(dot.encode(false), 1, 1), std::string("\x33\x66\x99"));
+    CHECK(Pixmap(0, 0, 0).encode(false).size() > 40);
 }
 
 TEST(pixmap_blending) {

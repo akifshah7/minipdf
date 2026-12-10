@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "base/deflate.h"
+
 namespace minipdf {
 
 namespace {
@@ -50,7 +52,10 @@ void putChunk(std::string& out, const char type[4], const std::string& body) {
     putBig32(out, crc32(0, reinterpret_cast<const uint8_t*>(typed.data()), typed.size()));
 }
 
-// PNG with the pixel data in uncompressed ("stored") deflate blocks.
+// PNG with the pixel data Flate-compressed. Every row is stored as it is
+// (filter type 0): PNG's other row filters, which store a row as its
+// difference from the pixel to the left or the row above, are made for
+// photographs, and make a page of text and flat colour pack worse.
 std::string encodePng(const Pixmap& p) {
     std::string raw;
     raw.reserve(static_cast<size_t>(p.h) * (static_cast<size_t>(p.w) * 3 + 1));
@@ -63,26 +68,7 @@ std::string encodePng(const Pixmap& p) {
             raw += static_cast<char>(row[x]);
         }
     }
-
-    std::string z = "\x78\x01";
-    uint32_t s1 = 1, s2 = 0;  // Adler-32
-    size_t pos = 0;
-    do {
-        const size_t n = std::min<size_t>(raw.size() - pos, 65535);
-        const bool last = pos + n == raw.size();
-        z += static_cast<char>(last ? 1 : 0);
-        z += static_cast<char>(n & 0xFF);
-        z += static_cast<char>(n >> 8);
-        z += static_cast<char>(~n & 0xFF);
-        z += static_cast<char>((~n >> 8) & 0xFF);
-        z.append(raw, pos, n);
-        for (size_t i = pos; i < pos + n; ++i) {
-            s1 = (s1 + static_cast<uint8_t>(raw[i])) % 65521;
-            s2 = (s2 + s1) % 65521;
-        }
-        pos += n;
-    } while (pos < raw.size());
-    putBig32(z, (s2 << 16) | s1);
+    const std::string z = deflate(raw);
 
     std::string out = "\x89PNG\r\n\x1a\n";
     std::string header;

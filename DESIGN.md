@@ -2,7 +2,7 @@
 
 minipdf is a PDF viewer whose parser, decompression, fonts and drawing are all written here.
 The only library is SDL2, and only for the window. (The tests also compare the decompression
-with zlib where it is installed; see Testing.) The aim is a viewer that opens a large manual
+and the compression with zlib where it is installed; see Testing.) The aim is a viewer that opens a large manual
 at once and scrolls through it faster than a key repeats.
 
 ## How a page gets to the screen
@@ -36,13 +36,13 @@ at once and scrolls through it faster than a key repeats.
 
 | Folder | Contents |
 | --- | --- |
-| `src/base` | file mapping, Flate decompression, MD5 and RC4, points and matrices, UTF-8 |
-| `src/pdf` | lexer, parser, objects, document, repair, filters, the keys of locked files (`crypt`), encodings, CMaps and ToUnicode maps, fonts, content interpreter, text extraction, search |
+| `src/base` | file mapping, Flate decompression (`inflate`) and compression (`deflate`), MD5 and RC4, points and matrices, UTF-8 |
+| `src/pdf` | lexer, parser, objects, document, repair, filters, the keys of locked files (`crypt`), encodings, CMaps and ToUnicode maps, fonts, content interpreter, text extraction, search, pages copied into a file of their own (`extract`), highlights added to a file (`highlight`), values written as PDF for both (`write`) |
 | `src/font` | the built-in font, the glyph list (glyph name to character) and the metrics of the 14 standard fonts; the reader of TrueType font programs (`truetype`) and the outlines it gives (`outline`), which is also how a page's paths are kept; the `*_data.inc` files are made by `scripts/make_font_tables.py` |
 | `src/render` | rasterizer, pixmap (and PNG/PPM output), outlines made into polygons (`flatten`), lines made into shapes (`stroke`), glyph cache, page renderer |
 | `src/view` | viewer state, page fitting, caches |
 | `src/app` | `main`, the SDL window, the script mode and its reports |
-| `tools` | test tools: the PDF writer (`pdfwriter`), its Flate compressor (`deflate`), the other filters in the writing direction (`encoders`), a TrueType font writer (`ttfwriter`) with the font the samples embed (`samplefont`), and `mkpdf`, which writes sample files. Nothing here runs Ghostscript |
+| `tools` | test tools: the PDF writer (`pdfwriter`), which packs with the compressor in `src/base`, the other filters in the writing direction (`encoders`), a TrueType font writer (`ttfwriter`) with the font the samples embed (`samplefont`), and `mkpdf`, which writes sample files. Nothing here runs Ghostscript |
 | `scripts` | `make_font_tables.py`, which makes the font tables from Ghostscript |
 | `tests` | the test program and its small harness (`check.h`); the scripts that make test data from other programs and compare minipdf with Ghostscript |
 
@@ -142,6 +142,31 @@ bytes may still decode to something before a code turns out invalid); an object 
 objects before the damage; a cross-reference stream is not used at all and the file is rebuilt.
 A checksum that does not match counts as damage. One stream may unpack to 256 MB at most, so
 that a few bytes of input cannot fill the memory.
+
+**Pictures saved as PNG** (`render/pixmap`, `base/deflate`). `save` and `screenshot` write
+PNG files (or PPM, which is the pixels as they are), and the PNG data is Flate-compressed
+by `base/deflate`: copies found within the last 32 KB through a hash of three bytes, with
+a look one byte ahead for a longer one, and for each block of the output whichever is
+smallest of stored bytes, the fixed codes and codes made for the block. It was the test
+writer's compressor, in `tools`, and the pictures were stored unpacked, a Letter page at
+100 dots per inch as 2.8 MB; it moved into `src/base` so that the viewer can use it, and
+the writer still packs with it. That page of text is now 180 KB. What is decided here:
+
+- *Rows as they are.* PNG can store each row as its difference from the pixel to the left,
+  the row above, their mean or Paeth's pick, and choosing among them row by row is what
+  encoders do for photographs. On pages it does harm: on six sample pages (text, shapes,
+  embedded fonts, at 100 to 300 dots per inch) every one of those filters, and the usual
+  rule for choosing among them, gave a larger file than no filter, by 4 to 23%. Runs of
+  paper and of ink are what a page has, and a filter turns the edges of letters, which
+  repeat as they are, into differences that do not. So every row has filter 0.
+- *One pass, whole.* The picture's rows are put together in memory and compressed in one
+  go, which takes about 85 ms for a Letter page at 100 dots per inch and 0.5 s at 300
+  (zlib at its usual setting takes 30 ms and 0.2 s, for files 8% larger). The picture,
+  its rows and the list of copies are all in memory at once, which for a picture with
+  no two rows alike is several times its pixels.
+- *Another program reads them.* The tests unpack the pictures with `base/inflate`, and a
+  misreading that compressor and decompressor shared would go round unnoticed; see
+  Testing for zlib and ImageMagick.
 
 **The other filters** (`pdf/filters`). A stream names one filter or a list of them, and
 `Document::streamData` undoes the list in order: Flate, LZW, ASCII85, ASCIIHex and RunLength, by
@@ -247,7 +272,15 @@ script stops there with the reason on standard error and exit status 1. Turning 
 `screenshot` do not fail, because the window has something true to show. `find` reads every
 page: it prints the hits of the pages it can read, says which it could not, and then fails
 in the same way, so that a search that missed a page is not taken for one that found nothing
-there.
+there. `text` and `save` with a list of pages (`text 10-14`, `save 10-14 page.png`) do
+what the command on each of them in turn does: the pages up to one that cannot be shown
+are printed or saved, and it fails there. `extract`
+copies pages without reading their content: it fails on a page whose object cannot be
+read, before anything is written, and copies a page with damaged content as it is (see
+Pages into a file of their own). `highlight` reads every page it is given before it
+prints or writes anything, and fails, with no file made, on one that cannot be shown,
+when none of them has the text, and for a file that cannot be added to (see Highlights
+added to a file).
 
 **Rasterizer** (`render/raster`). One scanline rasterizer serves glyphs and shapes.
 Each pixel row is cut into thin bands, at every eighth of its height and wherever an edge of the
@@ -415,7 +448,8 @@ in, and then has a scroll position sideways as well. What is decided here:
   drawing, so a held key or a spinning wheel moves the window once for each frame, by all
   that has come in, instead of queueing frames up.
 - *The current page* is the one the title names and the commands of a script speak of
-  (`dump`, `text`, `save`). After scrolling it is the page with the largest share of itself
+  (`dump`, `text`, `save`). (`text`, `save` and `extract` given a list of pages speak of
+  those and leave the current page alone.) After scrolling it is the page with the largest share of itself
   in the window (also when pages are taller than the window, where it is the one whose
   rows in the window are the larger part of it), and of several that are in it whole the
   first; at the end of the document
@@ -1027,6 +1061,189 @@ is decided here:
   searches beyond the parsed pages the viewer keeps anyway: the 3000 pages of the sample
   book take about two and a half seconds, most of it reading the pages.
 
+**Lists of pages in a script** (`parsePageList` in `pdf/extract`). `text`, `save`,
+`extract` and `highlight` take pages written as one number, a range or several of either with commas
+(`12`, `10-14`, `1-3,7`): counted from 1, read in the order written, each page once. A
+list that cannot be read, runs backwards, names a page the document does not have or
+names one twice is refused before anything is done. What is decided here:
+
+- *A list does not move the window.* The commands with a list say which pages they mean,
+  so the current page and the scroll position are left alone, and what follows in the
+  script still speaks of the page it spoke of before.
+- *`text PAGES` and `save PAGES FILE` are the command once for each page.* They print
+  and write exactly what going to each page and giving the command there would, and stop
+  like that at a page that cannot be shown, with the pages before it done. A picture
+  without a DPI has the size the window shows that page at, which under fit page is a
+  scale of its own for each page (`Viewer::scaleOf`).
+- *The pictures are named by the page.* `save 10-14 page.png` cannot write five pictures
+  to one name, so the page's number is put before the ending of the name, after a
+  hyphen: `page-10.png`. It has as many digits as the document's last page has, whatever
+  pages are asked for, so that the files sort in the order of the pages and a page has
+  the same name every time. Even one page asked for as a list is named that way. Since
+  the names are made here, each is printed, where `save FILE` prints nothing.
+- *Old scripts mean what they meant.* `save FILE DPI` has two words after it, and so has
+  `save PAGES FILE`. The second word decides: a number there is the DPI, as it always
+  was, and anything else is the file, with the first word then a list of pages.
+
+**Pages into a file of their own** (`pdf/extract`, `extract` in script mode). `extract 10-14
+part.pdf` writes pages 10 to 14 of the open document as a new PDF file; with `--no-window`
+it is a command-line tool and no window opens. It is one of the two places where the
+viewer writes PDF (the other adds highlights, below). The writer in `tools` is for tests and makes files out of nothing; this one
+copies, and is part of `minipdf_core`. What is decided here:
+
+- *Copied, not drawn again.* A page of the new file is the page object of the old one and
+  every object that can be reached from it by references: its content, resources, fonts
+  and their programs, pictures, annotations. An object is written from what the parser
+  read of it, and a stream keeps the bytes the file stores, filters still on
+  (`Document::storedData`). Nothing is unpacked, a page is neither read nor drawn, and a
+  stream packed with a filter that minipdf cannot undo is copied like any other. So a
+  page shows in the new file what it shows in the old one, in any viewer, including what
+  minipdf does not draw yet.
+- *Each object once, numbered as it is come upon.* Object 1 is the new catalog, 2 the one
+  node of the new page tree, then the pages in the order asked for, then whatever they
+  refer to, each given its number the first time a reference to it is written and written
+  when its turn comes. An object that two pages use (a font) is in the file once.
+- *What a page inherited is written into it.* The new tree is one node that gives its pages
+  nothing. A page that lacks `/Resources`, `/MediaBox`, `/CropBox` or `/Rotate` gets them
+  from what the document opened it with (`Document::Page`): the boxes and the turn as
+  numbers, and the resources as one object for all the pages that inherited the same
+  dictionary. In a sound file that is what the old tree gave the page. In a damaged one
+  it is what the viewer shows, which is the point: following the pages' `/Parent` entries
+  up the old tree was tried first, and in files with a damaged tree it found resources
+  that the way down from the top does not lead to, so that the copy had text where the
+  source shows none.
+- *The other pages stay where they are.* A page can name other pages: a link has the page
+  it leads to, an annotation the page it is on. A reference to a page that was not taken,
+  to a node of the old page tree or to the old catalog is written as `null`; followed, a
+  link to page 80 would bring page 80 along, its parent after it, and with that the whole
+  document. The command counts these and says how many. A reference to a page that was
+  taken leads to that page in the new file, so links among the pages taken still work.
+- *The pages, and the title.* Only what the pages refer to is copied. What the catalog
+  keeps about them is not: outlines, named destinations, page labels, the form its fields
+  belong to, the structure tree, the metadata stream. The document information
+  dictionary is, since the title and the author are as true of five pages as of the
+  whole.
+- *A plain open file.* The new file has a cross-reference table and a trailer, no object
+  streams and no encryption, whatever the source has: objects that were packed are
+  written out, and a locked file's strings and stream data are written as they are once
+  the lock is off, which the document does on reading. The permissions are not looked at,
+  as for `text`. The version in the header is the one the source states, in its header
+  or, when later, in its catalog.
+- *A failure is said, and then nothing is written.* A page whose object cannot be read
+  would be an empty page in the copy, where the source says why there is none; the
+  command fails instead, and the pages around it are not written either. The file is put
+  together in memory and written in one go, so a failure leaves no half of a file, and
+  one that cannot be written whole is removed. Three things are copied and counted, not
+  refused, since the copy then has what the source has: a reference that leads to no
+  object is `null` (which is what PDF says it means), a stream that the end of the
+  source cuts off has what is left of it, and a stream whose `/Length` was wrong gets
+  the length its data has. Damage inside a page's content is not seen at all, since the
+  content is not read: it is copied, and the viewer says of the copy what it says of
+  the source.
+- *Not over the file that is open.* The open file is read from where it lies on the disk
+  as objects are needed (see Memory-mapped files), so writing the new file over it would
+  take away what is being copied. That is refused, by asking whether the two names are
+  one file, not whether they are spelled alike.
+- *Values are written anew.* The parser keeps values, not their spelling. Whole numbers
+  are written as they are. Other numbers are written with a point, so that they stay
+  what they were, with 14 significant digits and no exponent: the lexer reads the digits
+  of a decimal with an error of a bit or two, and the shortest digits that give the
+  number back would turn `0.000001234` into `0.0000012340000000000004`. A string that is
+  printable ASCII is written in parentheses, any other in hexadecimal, so that no byte
+  of it can be taken for an end of line; a name has `#` and two digits for every byte
+  that could not stand in it.
+- *Bounded by the source.* Every object is written once, and what an object nests is
+  bounded by the parser's own limit. The new file is built as one string, so it takes its
+  size in memory before it is written.
+
+**Highlights added to a file** (`pdf/highlight`, `highlight` in script mode). `highlight 12
+"some words" marked.pdf` marks the words on page 12 and writes the file with the marks in
+it, for other viewers to show. What is decided here:
+
+- *An annotation, as the format has it.* Each place is a `/Highlight` annotation of its
+  page: `/QuadPoints` with four corners for each line it lies on, `/Rect` around them,
+  the colour, the flag to print it, the page, and the date. This is what viewers list as
+  a highlight and let their user change or remove. Each has an appearance stream
+  (`/AP /N`), the picture a viewer is to draw: the quads filled with the colour, under a
+  graphics state with the blend mode `Multiply`, so that white paper takes the colour and
+  black letters stay black. Viewers that make their own picture of a highlight do the
+  same from the quads; the ones that only draw what a file gives them, as Ghostscript
+  does, need the stream. The quads of one highlight are one path filled once, each wound
+  the same way, so that where two lines' quads overlap the colour is not laid on twice.
+- *Added to the file, not written anew.* The new file is the old one byte for byte and
+  after it an update, as PDF provides for changes: the new objects, a cross-reference
+  section for them alone, and a trailer that names the old section as the one before
+  (`/Prev`). Nothing the file has is read through, copied or lost on the way, including
+  everything minipdf knows nothing of (bookmarks, forms, signatures, attached files),
+  where writing the file out again as `extract` does would keep only the pages. It is
+  also why the cost is a few hundred bytes for each highlight whatever the size of the
+  file, and why cutting the new file off at the old length gives the old file back.
+- *What the update holds.* For each highlight two objects, the annotation and its
+  picture, with numbers after the last the file has. For each page that got one, the page
+  object under its old number, as the parser read it (written by `pdf/write`, like the
+  objects of `extract`), with `/Annots` as an array in the page: what the list had and
+  the new references at its end. A list that was an object of its own is copied into
+  the page and left behind, since nothing says that it is that page's alone. A page that
+  was packed in an object stream comes out as an object of its own, which the newer
+  entry for its number makes the one that counts.
+- *The cross-reference section is of the file's kind.* A file that ends in a table gets
+  a table and a trailer; one that ends in a cross-reference stream gets a stream (an
+  object of its own with a row for each object of the update and for itself, not
+  packed), since a file with cross-reference streams is not to be carried on with a
+  table. Offsets count from the header, as the file's own do, so bytes in front
+  of the header stay out of them (`Document::headerOffset`, `xrefOffset`,
+  `xrefIsStream`).
+- *A locked file stays locked.* Its `/Encrypt` and `/ID` go on into the new trailer, and
+  the strings and streams of the update are encrypted with the keys of their objects
+  (`Document::keyFor`; RC4 is its own inverse): the date, the picture, and the strings in
+  the page's dictionary, which the document had decrypted on reading. The file says
+  whether notes may be added to it (bit 6 of `/P`), and where it says no the command
+  refuses. That is unlike `text` and `extract`, which do not look at the permissions:
+  those read, and this changes the file its owner locked. Nothing is done to get round
+  it; `extract` of all pages gives an open copy, as before.
+- *Only onto cross-reference data that was read as written.* An update rests on the
+  section it names. Where that had to be rebuilt by reading through the file, or
+  corrected because objects were not where it said (`Document::xrefAsWritten`), another
+  reader would start from the update, follow `/Prev` into the damage and repair the file
+  its own way, with or without the highlights; so the command refuses and says that the
+  file is damaged.
+- *Where a highlight lies* (`highlightOf`). On each line of a hit the glyphs are taken
+  one by one: from the text position to the end of the glyph's advance along the line,
+  and across it from 0.22 of the type size under the baseline to 0.78 above, which
+  together are the line where lines are set solid, so that neighbouring lines do not
+  overlap. The quad is the smallest box around all of them along the direction of the
+  line's first glyph, so it is straight where a hit has a raised figure in it (a quad
+  from the first glyph's foot to the last one's would tilt), slanted with slanted text,
+  and turned with turned text. In vertical writing it lies half an em to either side of
+  the column's middle. The font's own ascent and descent are not asked for: minipdf
+  does not keep them for the fonts it reads, and one rule for all keeps the highlights
+  of a line with two fonts level. Coordinates are rounded to a
+  thousandth of a point and used as rounded everywhere, so that the quads, the box and
+  the picture agree to the digit.
+- *The same place is marked once* (`hasHighlight`, `sameHighlight`). Before a place is
+  marked, the page's annotations and the highlights of this run are looked through for
+  one with the same corners; if there is one the place is listed as highlighted already
+  and left. Giving the command twice therefore does not darken anything. Only an exact
+  repeat is caught: a shorter or longer hit over the same words is another highlight.
+- *A script's highlights go into the file together* (`Session::highlights`). The session
+  keeps the highlights made since the file was opened, and each `highlight` writes the
+  open file with all of them. The document in memory is never changed, so the other way
+  would be for each command to write its own highlights only, and then `highlight 12 a
+  out.pdf; highlight 14 b out.pdf` would leave `out.pdf` with the second one. Opening a
+  file starts afresh.
+- *The open file can be the file written.* Unlike `extract`, whose result is another
+  document, the natural result here is the same document with a mark in it. The open
+  file is mapped (see below), so it is not written into: the new file is written next
+  to it as `FILE.part`, given the old file's permissions, and renamed over it, which
+  swaps the name over whole or not at all and leaves the mapping on the old bytes. A
+  `.part` file that is already there is not written over. When the file already has
+  every highlight of the run (all were there, or an earlier command wrote them into
+  it), it is left alone, and the command says so.
+- *All or nothing.* The pages are all searched before anything is printed or written: a
+  page that cannot be shown, text that is on none of the pages, or a file that cannot
+  take an update ends the script with the reason, and no file is made. Text that is on
+  some of the pages given and not on others is marked where it is.
+
 **Memory-mapped files.** If another program truncates the file while it is open, reading the
 mapping can crash the viewer. Evince and others share this; copying the file would cost the fast
 open.
@@ -1045,9 +1262,16 @@ open.
   checks that they read like the sound file, or fail with the right reason. `pdfwriter` has the
   functions that do the damage; `mkpdf broken KIND` writes such files to try by hand.
 - `test_flate` checks the decompressor against data packed by zlib (stored in
-  `tests/zlib_vectors.h`, made once through Python), against the writer's own compressor in all
+  `tests/zlib_vectors.h`, made once through Python), against the project's own compressor
+  (`base/deflate`, which the writer packs with and the viewer saves pictures with) in all
   block kinds, and, where zlib is installed, against zlib in both directions at test time. That
   is the only use of zlib: nothing in the viewer or the tools links it.
+- `test_render` takes a PNG apart chunk by chunk, checks each checksum with a second
+  implementation, and unpacks the data to the pixels: for a picture of six pixels by
+  hand, for a rendered page (which must also be under a fiftieth of the size of its
+  pixels), for noise (which must not grow), and for pictures of one pixel and of none.
+  Where ImageMagick is installed, `ctest` has it read the PNG of each page of the sample
+  file, which must be, pixel for pixel, the PPM of the same page.
 - `test_packed` writes the same document plain, with compressed content, and fully packed, and
   checks that all three read alike, also after each kind of damage.
 - `test_composite` covers composite fonts the same way: codes, both forms of `/W`, maps of
@@ -1259,6 +1483,55 @@ open.
   must be refused. And where Ghostscript is installed, `ctest` has it read the files that
   `mkpdf --lock` writes, with the owner password too, which checks `/O`, and has it lock the
   tour file itself for minipdf to read.
+- `test_extract` takes pages out of a book whose pages differ in size, fonts, turn and
+  crop box, and holds the copy to the source page by page: the boxes, the text, and the
+  picture pixel for pixel. The copy must also be a sound file to the reader, read by its
+  table with nothing to work around. That is tried for pages in and out of order, a copy
+  of a copy, and a source written each way the writer can (compressed, packed, with the
+  other filters, a nested page tree, locked in both forms), where the content must be,
+  byte for byte, what the source stores once its lock is off. What a page inherits
+  through two levels of tree, links to pages taken and not taken, every kind of value
+  (numbers, names and strings that need escaping, a picture in a filter minipdf cannot
+  undo), and each kind of damage with what it leaves in the copy have a test each. 4000
+  randomly damaged files must give a sound copy of whichever of their pages can be
+  copied, which reads as the page does in the damaged file; this is the test that showed
+  what following `/Parent` does. As with the filters and the locks, a reader that is not
+  minipdf settles that the writer is right: where Ghostscript is installed, `ctest` has
+  it read pages taken from five sample files (the book, the book locked and packed, the
+  tour with its turned and cropped pages, the pages with embedded TrueType and with
+  composite fonts), without a complaint about anything it had to repair and with the
+  text it finds on those pages of the source. Moving every offset of the table by one,
+  or giving a stream a wrong length, fails those runs. The same file has the tests for
+  `text` and `save` with a list of pages, which must print, and write byte for byte,
+  what going to each page and asking for its text or its picture gives, also up to a
+  page that cannot be shown; for `save` at a DPI and at the window's size under both
+  ways of fitting, where the pages have a scale each. One run of `ctest` holds the
+  pictures of pages 10 to 14 of the book to those of the five pages taken out of it.
+- `test_highlight` checks where a highlight lies against the widths of the standard
+  fonts (a word in a line, text running up the page, a hit over two lines, a raised
+  figure in smaller type, vertical writing), and then the files: a book written each way
+  the writer can (plain, compressed, packed, a nested page tree, locked in both forms,
+  locked and packed) gets six highlights on three pages, and the result must start with
+  the source byte for byte, read by its tables with nothing to work around and one more
+  section than before, of the source's kind, show every page as it was, in text and in
+  pixels, and have each highlight on its page as it was made: corners, box, page, date
+  and a picture that fills one path for each line under `Multiply`. In a locked file the
+  date and the picture must not be readable in the bytes. The annotations a page already
+  has, in the page or in a list of its own, must still be there with their strings, also
+  in a locked file; a file is added to twice; bytes in front of the header and a last
+  line without an end are allowed for; and what cannot be added to is refused with its
+  reason. 3000 randomly damaged files must be refused or give a file that reads as it
+  did, with the highlights. The script test covers what is printed, two commands writing
+  one file, writing over the open file, a repeat, and every way of failing. Since
+  minipdf does not draw what it writes here, Ghostscript settles whether the highlights
+  show (`tests/highlight_with_ghostscript.py`): for seven sample files (the book plain,
+  packed, and locked both ways, the tour's turned and cropped page and its page of text
+  operators, the page of embedded fonts) it must read the result without a complaint,
+  find the same text, and draw the page so that every pixel inside a highlight is the
+  old pixel with the colour multiplied into it, every pixel outside is the old pixel,
+  and each highlight has ink of the text under it. Offsets moved by one, a picture left
+  unencrypted in a locked file, a missing `/Prev` and a blend mode other than `Multiply`
+  each fail these tests.
 - `cmake -S . -B build/asan -G Ninja -DMINIPDF_SANITIZE=ON` builds everything with
   AddressSanitizer and UndefinedBehaviorSanitizer; the tests should pass there too.
 - `test_viewer` checks the column as numbers and as pixels: where each page, edge and gap

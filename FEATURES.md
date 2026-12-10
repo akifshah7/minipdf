@@ -245,13 +245,25 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   `zoom in`, `zoom out`, `key` (also with `Ctrl+` and `Shift+`, as in `key Ctrl+Plus`),
   `resize`, `wait`, `quit`
 - [x] `save` a page as PNG or PPM, whole, at the size the window shows it or at a given DPI;
-  `screenshot` the window
+  `screenshot` the window. The PNG files are Flate-compressed, by a compressor written
+  here: a Letter page of text at 100 dots per inch is 180 KB, a fifteenth of its pixels
+- [x] `save PAGES FILE [DPI]`: a picture for each page of a range or a list (`save 10-14
+  page.png 100`), one file a page, in one command. The page's number goes into the name
+  before its ending, with as many digits as the document's last page has (`page-10.png`,
+  or `page-010.png` in a document of 400 pages), so the files sort in the order of the
+  pages; each name is printed with the page and the size of its picture. Each picture is
+  the one that going to the page and saving it gives. The current page stays where it
+  is, and it stops, with the pictures before written, at a page that cannot be shown
 - [x] `info`, `dump`, `text`, `glyphs`, `timing`: print what was read from the file and the page;
   `dump` lists every text run and every shape (the box its path lies in, its colour, the
   lines and curves of the path, whether it is filled by the even-odd rule, and for a line
   how wide it is on the page and whether its corners are round or cut off),
   `glyphs` every glyph with its place, advance, font,
   code and text
+- [x] `text PAGES`: the text of one page, a range or a list of them (`text 12`, `text
+  10-14`, `text 1-3,7`), one after the other in the order given, as going to each page and
+  asking for its text prints them; the current page stays where it is. It stops, with the
+  pages before printed, at a page that cannot be shown
 - [x] `find WORD`: every place in the document whose text has the word, whichever case its
   letters are in: the page, where on it the hit starts (as `glyphs` gives the place of a
   glyph), how long it is along its line, the size of its type and its text; then how many
@@ -259,6 +271,29 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   them, and a word where the page divides it with a hyphen at the end of a line
   (`compres-`, `sion`). It says how much text it could not search, and fails after
   printing the hits when a page cannot be shown
+- [x] `extract PAGES FILE`: some of the pages as a PDF file of their own: one page, a range
+  or a list of them (`12`, `10-14`, `1-3,7`), in the order given. With `--no-window` this
+  is the way to take pages out of a file from the command line. Each page is copied as
+  the file has it, with every object it uses (content, fonts and their programs, pictures,
+  annotations), each once, the streams still packed as they were, and with what it
+  inherited from the page tree written into it, so it shows in the new file what it shows
+  in the old one, also what minipdf does not draw yet. The new file is a plain open file
+  with a cross-reference table whatever the old one is: packed, locked or found by reading
+  through it. It keeps the title and author. The command prints what it wrote and what it
+  left out, does not write over the file that is open, and fails, writing nothing, on a
+  page whose object cannot be read
+- [x] `highlight PAGES TEXT FILE`: every place where the pages given have the text, found
+  as `find` finds it, marked with a highlighter and saved into the PDF, so that any other
+  viewer shows and lists it: a standard highlight annotation for each place, with the
+  picture of it that a viewer draws (the colour multiplied into the page, so the text
+  under it stays as dark as it was). FILE is the open file, byte for byte, with the
+  highlights added after its end as an update, so everything else in the file stays as
+  it is, also what minipdf does not read (bookmarks, forms), and a packed file gets a
+  cross-reference stream and a locked one stays locked. FILE may be the open file itself.
+  A place that is highlighted already is not marked twice, and the commands of one script
+  that write the same file leave it with all their highlights. It prints the places and
+  what it wrote, and fails, writing nothing, when the text is not on the pages, a page
+  cannot be shown, or the file is damaged or locked against notes
 - [x] `font NAME`: what was read from the program a font of the page embeds (its tables, code
   maps and problems, and the glyph of each code); `outlines NAME [N]`: the outlines of its
   glyphs, or of glyph N, as lines of `M`, `L`, `Q` and `Z` in the units of the font
@@ -268,8 +303,9 @@ What works today (ticked), what is known to be wrong or missing in it, and every
 **Test tools**
 - [x] `tools/pdfwriter`: a PDF writer for tests (pages, standard fonts, positioned and wrapped text,
   rotation, crop boxes, nested page trees, raw operators, raw objects), plain or with
-  Flate-compressed content, object streams and a cross-reference stream; its own Flate
-  compressor (`tools/deflate`: stored, fixed and dynamic blocks) and encoders for LZW, ASCII85,
+  Flate-compressed content, object streams and a cross-reference stream; the project's own
+  Flate compressor (`src/base/deflate`: stored, fixed and dynamic blocks, which the viewer
+  packs its PNG files with as well) and encoders for LZW, ASCII85,
   ASCIIHex, RunLength and the predictors (`tools/encoders`), for any stream in any combination
 - [x] `mkpdf`: writes sample files (`hello`, `tour`, `book N`) and damaged ones (`broken KIND`:
   `shifted`, `truncated`, `notrailer`, `badpage`, `stub`, `badflate`, `badobjects`, `badxref`),
@@ -517,6 +553,75 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   the page divides without a hyphen. `text` prints a divided word as the page has it,
   in its two halves. The hit's text in `find` is the page's too: `compres- sion`.
 - Text hidden by a clip, or drawn invisibly, is extracted like any other.
+- **Pages taken out of a file are the pages and no more.** `extract` copies what the pages
+  themselves refer to. What the document keeps about them elsewhere stays behind: the
+  bookmarks, the named destinations, the page labels, the form that fields on the pages
+  belong to, the structure for reading aloud, the document's metadata stream and its
+  attached files. A link to a page that was not taken is left empty and leads nowhere
+  (the command counts those), and so does a link by name.
+- **The new file is not packed and not locked.** Its objects are written out plain, with a
+  table, so pages from a file that kept its objects in object streams take more room than
+  they did there; streams keep the packing they had. Pages from a locked file come out
+  open, without its restrictions: the permissions are not looked at here either.
+- **What a page names comes along, used or not.** The content of a page is not read for
+  copying it, so a font or a picture in its resources is copied also when nothing on the
+  page uses it. A file that gives every page the resources of the whole document gives
+  every page taken from it all of them.
+- **Damaged pages are copied as they are.** A page whose content is damaged is in the new
+  file what it is in the old one, damage and all, and nothing says so when it is copied;
+  the viewer says it of the copy as it does of the source. Only an object that is missing
+  and a stream that the end of the file cuts off are counted. A page whose own object
+  cannot be read cannot be copied at all, and then none of the pages asked for is.
+- **Values are written anew.** The numbers, names and strings of the objects are written
+  from what was read, not copied byte for byte: a number such as `.50` comes out as `0.5`,
+  one with more than 14 significant digits is rounded to 14, and a string with bytes that
+  are not printable is written in hexadecimal. They read as the same values. Stream data
+  is copied byte for byte.
+- **Highlights are written, not shown.** minipdf does not draw annotations yet, so the
+  highlights `highlight` adds do not show in its own window or in the pictures `save`
+  writes, only in other viewers; they have been seen in Ghostscript, the one other
+  program on this machine that draws PDF, and in no viewer with a window.
+- **One colour, whole hits, no way back.** The highlighter is yellow and cannot be
+  chosen. What is marked is what `find` finds: the text anywhere, also inside a longer
+  word, on every place of the pages given, with no way to pick one place among several
+  or to give a place by its coordinates. There is no note to go with a highlight and no
+  command that takes one off again; the file before the highlight is the new file cut off
+  at its old length. Only an exact repeat is noticed: `page` after `page 12` is marked
+  over it, and where two highlights overlap the colour lies twice.
+- **How high a highlight is comes from the size of the type,** not from the shapes of the
+  letters: from 0.22 of the size under the baseline to 0.78 above it, which is the line
+  when lines are set solid. A tall accent or a deep tail can stand out of it, and lines
+  set closer than their size get highlights that overlap.
+- **Some files cannot be added to.** A file whose cross-reference data had to be rebuilt
+  or corrected is refused, since an update names that data as what came before
+  (`extract 1-N` of all its pages gives a sound file to mark, without its bookmarks). So
+  is a file locked with the permission to add notes switched off, and a page that is
+  written into the page tree and is no object of its own. A file locked in a way minipdf
+  cannot open (AES) cannot be marked either.
+- **A page's list of annotations is rewritten into the page.** Where the list was an
+  object of its own, the page gets a copy with the highlights at its end and the old
+  object stays in the file unused. The page's dictionary is written anew from its values
+  like the objects of `extract`. The file's header still states the PDF version it
+  stated, also below 1.4, the first with the blend mode the highlighter uses; viewers
+  do not go by that.
+- **Pictures of several pages are named by the command.** `save` with a list of pages
+  puts the number where it does (before the ending of the name, after a hyphen); there
+  is no way to say where else it should go, or how many digits it should have. A file
+  that is already there under such a name is written over, as `save` always did.
+- **PNG files are packed for pages, and slowly for large ones.** Every row is stored as
+  it is, which is best for text and flat colour and poor for a page that is mostly a
+  photograph or a blend (images are not drawn yet). A picture is compressed whole, in
+  memory, at about 35 MB of pixels a second: 85 ms for a Letter page at 100 dots per
+  inch, half a second at 300, and a picture at the limit of 200 million pixels takes a
+  quarter of a minute and a few gigabytes. PPM files are still the pixels as they are.
+- **Two words after `save` are read by the second.** `save A B` is a file and a DPI when
+  B is a number, as it always was, and pages and a file otherwise; a picture of several
+  pages cannot go to a file whose whole name is a number without a DPI after it.
+- **One file, each page once.** A list cannot name a page twice, there is no way to say
+  "to the last page" but its number, and pages of two files cannot be put into one.
+- **Taken from the project's own files only.** `extract` has been tried on files from
+  `mkpdf` and the tests, with Ghostscript reading what it writes. No file from another
+  program has had pages taken from it, and no other viewer has read the result.
 - **The predefined CMaps are not there.** Text in a font that names one of the CMaps for
   Chinese, Japanese or Korean encodings (`UniJIS-UCS2-H`, `90ms-RKSJ-H` and so on) is left
   out, and `dump` says so; such fonts are common in files from East Asia that do not embed
@@ -812,6 +917,27 @@ What works today (ticked), what is known to be wrong or missing in it, and every
 - [ ] Narrow gutters: a line that sticks out of its column and leaves less than an em
   before the next one is read as a line of its column, not as lying across both, and is
   not joined to the line beside it; today it cuts the columns in two
+- [x] Pages taken out of a file into a PDF file of their own, from a script (`extract`)
+- [x] The text of several pages, and a picture of each, from one command (`text PAGES`,
+  `save PAGES FILE`)
+- [x] Text highlighted from a script and saved into the file as an annotation that other
+  viewers show (`highlight`)
+- [ ] Highlights shown by minipdf itself, in the window and in the pictures `save`
+  writes: today the ones `highlight` writes show only in other viewers, and so do the
+  ones other programs wrote
+- [ ] Highlights of another colour, of whole words only or of one place among several;
+  a note with a highlight; underline and strike-out; taking a highlight off again;
+  highlighting in the window, by selecting the text
+- [ ] A highlight as high as its font's own ascent and descent, where the font gives
+  them; today it goes by the size of the type alone
+- [ ] Highlights added to a file whose cross-reference data had to be rebuilt or
+  corrected, by writing a whole new cross-reference section with them; today such a
+  file is refused
+- [ ] Single quotes in a script, for a phrase inside a shell's double quotes: only
+  double quotes keep several words together today
+- [ ] What a document keeps about its pages elsewhere, carried into such a file for the
+  pages taken: bookmarks, named destinations, page labels and the form its fields belong
+  to; a range that runs to the last page
 - [ ] Text selection and copy; tables read by rows however they are drawn; reading order for
   text at more than one angle
 - [ ] Outline (bookmarks) panel; page labels
@@ -822,7 +948,8 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   page and zoom per file
 - [ ] A status line with the page number and the zoom indicator; keyboard help
 - [ ] Sharp output on high-density screens
-- [ ] Annotations: show existing highlights, notes and form field appearances
+- [ ] The other annotations shown: notes, the appearances of form fields and whatever
+  else has an appearance stream (highlights have a line of their own above)
 - [ ] Optional content (layers)
 
 ### 6. Speed
@@ -846,7 +973,11 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   header, wrong stream lengths, a page tree that loops, changed line ends, and an update
   that is cut off or has a stale `startxref`
 - [ ] A TrueType font from another program to read: none is on this machine
-- [ ] Compressed PNG output (the pictures are stored uncompressed today)
+- [ ] A PDF viewer with a window to open what minipdf writes (highlights, pages taken out
+  of a file): only Ghostscript, which draws to a file, is on this machine
+- [x] Compressed PNG output
+- [ ] PNG output that needs less memory for a large picture (compressed row by row as
+  it is drawn), and row filters where a page is mostly pictures
 - [ ] Reference pictures for rendering tests, compared with a tolerance
 - [ ] Tests that can run side by side: the comparisons of text with Ghostscript all write
   `ghostscript-glyphs.xml` in the build folder, so run together they can read each other's

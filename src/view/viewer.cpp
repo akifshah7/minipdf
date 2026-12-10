@@ -386,11 +386,13 @@ void Viewer::pageSize(int index, int& w, int& h, double& scale) const {
     pageToDevice(page, scale, &w, &h);
 }
 
-double Viewer::scale() const {
-    if (!doc_) return 1;
+double Viewer::scale() const { return scaleOf(page_); }
+
+double Viewer::scaleOf(int index) const {
+    if (!doc_ || index < 0 || index >= doc_->pageCount()) return 1;
     int w, h;
     double scale;
-    pageSize(page_, w, h, scale);
+    pageSize(index, w, h, scale);
     return scale;
 }
 

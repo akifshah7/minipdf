@@ -497,6 +497,29 @@ void printTiming(Viewer& viewer, int pageIndex, std::ostream& out) {
     (void)second;
 }
 
+std::string hitHeading() {
+    char line[160];
+    std::snprintf(line, sizeof line, "%6s %10s %9s %8s %7s  %s", "page", "x", "y", "width", "size", "text");
+    return line;
+}
+
+std::string hitLine(int pageIndex, const pdf::DisplayList& list, const pdf::PageText& text, const pdf::TextHit& hit) {
+    // Where the hit starts, as `glyphs` has it, and how far it runs along
+    // its line: the first of them when it is on several.
+    const pdf::TextHit::Stretch first = hit.lines.empty() ? pdf::TextHit::Stretch() : hit.lines.front();
+    char line[160];
+    std::snprintf(line, sizeof line, "%6d %10.3f %9.3f %8.3f %7.2f  ", pageIndex + 1, first.x, first.y,
+                  std::hypot(first.dx, first.dy), first.size);
+    std::string found;
+    for (size_t i = hit.begin; i < hit.end; ++i) appendUtf8(found, text.text[i] == '\n' ? U' ' : text.text[i]);
+    const std::string& shown = found;
+    std::string out = line + quoted(shown);
+    const pdf::PageText::Source from = text.source[hit.begin];
+    if (from.run >= 0 && list.runs[static_cast<size_t>(from.run)].vertical) out += "  down";
+    if (hit.lines.size() > 1) out += "  (over " + std::to_string(hit.lines.size()) + " lines)";
+    return out;
+}
+
 bool printHits(Viewer& viewer, const std::string& word, std::ostream& out, std::string* error) {
     const std::u32string needle = decodeUtf8(word);
     size_t hitCount = 0, pagesWithHits = 0, pagesSearched = 0;
@@ -528,27 +551,10 @@ bool printHits(Viewer& viewer, const std::string& word, std::ostream& out, std::
 
         const std::vector<pdf::TextHit> hits = pdf::findText(c->list, text, needle);
         if (hits.empty()) continue;
-        char line[160];
-        if (hitCount == 0) {
-            std::snprintf(line, sizeof line, "%6s %10s %9s %8s %7s  %s\n", "page", "x", "y", "width", "size", "text");
-            out << line;
-        }
+        if (hitCount == 0) out << hitHeading() << "\n";
         hitCount += hits.size();
         ++pagesWithHits;
-        for (const pdf::TextHit& hit : hits) {
-            // Where the hit starts, as `glyphs` has it, and how far it runs
-            // along its line: the first of them when it is on several.
-            const pdf::TextHit::Stretch first = hit.lines.empty() ? pdf::TextHit::Stretch() : hit.lines.front();
-            std::snprintf(line, sizeof line, "%6d %10.3f %9.3f %8.3f %7.2f  ", index + 1, first.x, first.y,
-                          std::hypot(first.dx, first.dy), first.size);
-            std::string found;
-            for (size_t i = hit.begin; i < hit.end; ++i) appendUtf8(found, text.text[i] == '\n' ? U' ' : text.text[i]);
-            out << line << quoted(found);
-            const pdf::PageText::Source from = text.source[hit.begin];
-            if (from.run >= 0 && c->list.runs[static_cast<size_t>(from.run)].vertical) out << "  down";
-            if (hit.lines.size() > 1) out << "  (over " << hit.lines.size() << " lines)";
-            out << "\n";
-        }
+        for (const pdf::TextHit& hit : hits) out << hitLine(index, c->list, text, hit) << "\n";
     }
 
     out << (hitCount ? plural(hitCount, "hit", "hits") + " on " + plural(pagesWithHits, "page", "pages") : "no hits")

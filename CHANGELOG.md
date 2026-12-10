@@ -76,6 +76,37 @@ between two pages is not found, CMYK does not go through a colour profile, shape
 two colours that meet still show a seam, and each tile of a page with many shapes makes
 all its lines into their pieces again. There are eight more unit tests, 301 in all.
 
+The entry for 2026-12-10, the newest: four things for working on a file from the command
+line, with `--no-window` and so with no window opening.
+- Pages can be taken out of a file into a PDF file of their own, as in `minipdf
+  --no-window manual.pdf -e "extract 10-14 part.pdf"` (the entry on `extract` under
+  **Viewer**, the one on `test_extract` under **Test tools**, the one on `storedData`
+  under Changed, and the one on pages taken out of a file under Known problems).
+- `text` and `save` take a list of pages (`text 10-14`, `save 10-14 page.png 100`), so
+  that the text of several pages, or a picture of each, needs one command (the two
+  entries after the one on `extract`).
+- The PNG files that `save` and `screenshot` write are compressed, where they held the
+  pixels unpacked: a page of text at 100 dots per inch is 180 KB where it was 2.8 MB
+  (the first entry under Changed, and the one on PNG files under Known problems).
+- A phrase can be highlighted and the highlight saved into the PDF, as in `minipdf
+  --no-window manual.pdf -e 'highlight 12 "torque wrench" marked.pdf'`, where other
+  viewers show it (the entry on `highlight` under **Viewer**, the one on
+  `test_highlight` under **Test tools**, the one on `pdf/write` under Changed, and the
+  one on highlights under Known problems). The file is added to, not written anew, so it
+  keeps everything it has.
+
+What was found on the way and left as it is is in `FEATURES.md`, each with an entry
+under its limits, a line in its plan, or both: minipdf does not draw annotations and so does not show the highlights it
+writes, which have been seen in Ghostscript's drawing of the pages only, there being no
+viewer with a window on this machine; a highlight has one colour, goes by the size of
+the type for its height, marks every place the pages have the text and cannot be taken
+off again; a file whose cross-reference data had to be repaired, or that is locked
+against notes, cannot be highlighted; what a document keeps about its pages elsewhere
+(bookmarks, labels, forms) does not go along with pages taken out of it; a script has
+double quotes only; and a large PNG is compressed whole in memory. There are 21 more
+unit tests, 322 in all, and thirteen more end-to-end runs, 160 in all; every one of
+them passed at the end of the day, and the unit tests under the sanitizer build as well.
+
 Nothing has been released, and the only PDF files from elsewhere it has been tried on
 here are two small ones from ImageMagick and a few pages from Ghostscript, some of them
 locked. Locked datasheets from elsewhere are reported to open with it; they are not on
@@ -175,6 +206,42 @@ this machine.
   characters it could not search because their font does not say what they are. Where a
   page cannot be shown, the hits of the other pages are printed and the script ends with
   the reason and exit status 1.
+- `extract PAGES FILE` in a script writes some of the pages as a PDF file of their own:
+  one page, a range or a list of them (`12`, `10-14`, `1-3,7`), in the order given. With
+  `--no-window` it takes pages out of a file from the command line. Each page is copied
+  as the file has it, with every object it uses, each once and its streams still packed,
+  and with what it inherited from the page tree written into it, so it shows in the new
+  file what it shows in the old one. Nothing of the other pages comes along: a reference
+  to one of them is left empty. The new file is a plain open file with a cross-reference
+  table, also where the old one is packed, locked or was found by reading through it,
+  and keeps the title and author. The command prints the file, the pages, and how many
+  objects and bytes it wrote, and under that what it left empty. It does not write over
+  the file that is open, and where a page's object cannot be read it writes nothing and
+  ends the script with the reason and exit status 1.
+- `highlight PAGES TEXT FILE` in a script marks text with a highlighter and saves that
+  into the PDF: every place where the pages given have the text, found as `find` finds
+  it, becomes a highlight annotation with the picture a viewer draws for it, so that
+  other viewers show and list it. FILE is the open file byte for byte with the
+  highlights added after its end as an update with a cross-reference section of the
+  file's kind, so nothing else in the file changes and a locked file stays locked; FILE
+  may be the open file itself. A place that is highlighted already is left, and several
+  commands of a script that write one file leave it with all their highlights. It prints
+  the places as `find` does and then the file, how many highlights on which page, and
+  the bytes written and added; it fails, writing nothing, when the text is not on the
+  pages, a page cannot be shown, or the file is damaged or locked against notes.
+- `text PAGES` prints the text of one page, a range or a list of them (`text 12`, `text
+  10-14`, `text 1-3,7`), one after the other in the order given, where `text` alone prints
+  the current page. The current page is not moved by it. It prints what `text` on each
+  of the pages in turn prints, and like that stops at a page that cannot be shown, with
+  the pages before it printed.
+- `save PAGES FILE [DPI]` saves a picture for each page of a range or a list, one file a
+  page: `save 10-14 page.png 100` writes `page-10.png` to `page-14.png`. The number goes
+  before the ending of the name and has as many digits as the document's last page
+  (`page-010.png` in a document of 400 pages), and each name is printed with the page
+  and the size of the picture. Each picture is the one that going to the page and saving
+  it gives, at the DPI or at the size the window shows that page; the current page is
+  not moved, and it stops at a page that cannot be shown, with the pictures before it
+  written. `save FILE [DPI]` is what it was.
 
 - Shapes: paths built with `m l c v y h re` and filled with `f` or `F` by the non-zero winding
   rule or with `f*` by the even-odd rule, in the fill colour, anti-aliased like the text and
@@ -303,7 +370,23 @@ this machine.
   agree to 0.01 pt) and checks the font tables in the source against Ghostscript's fonts. On
   the page with stray bytes in its strings the two pass over the same 30 places and agree on
   all 1413 glyphs of the page.
-- 301 unit tests and 147 end-to-end runs under `ctest`, among them 80,000 randomly damaged
+- `tests/test_extract.cpp` holds pages taken out of a file to the pages of the source:
+  their boxes, their text and their picture pixel for pixel, from files written every
+  way the writer can, damaged ones and 4000 damaged at random. Where Ghostscript is
+  installed, five of the end-to-end runs have it read pages taken from the sample
+  files: it must have nothing to repair in them and find the text it finds on those
+  pages of the source.
+- `tests/test_highlight.cpp` checks where highlights lie and what adding them does to a
+  file: books written every way the writer can must start with the source, read cleanly
+  with one more cross-reference section of the source's kind, show every page as it
+  was, and hold each highlight as it was made; annotations a page has are kept, a file
+  is added to twice, what cannot be added to is refused, and 3000 files damaged at
+  random are refused or come out reading as they did. Where Ghostscript is installed,
+  one end-to-end run (`tests/highlight_with_ghostscript.py`) has it read and draw seven
+  sample files with highlights: nothing to repair, the same text, every pixel inside a
+  highlight the page with the colour multiplied into it, and every pixel outside
+  unchanged.
+- 322 unit tests and 160 end-to-end runs under `ctest`, among them 80,000 randomly damaged
   files and 6,000 randomly damaged fonts that must neither crash nor hang; a sanitizer build
   (`-DMINIPDF_SANITIZE=ON`). The tests
   compare the Flate code with zlib where zlib is installed. That is the only use of zlib, and
@@ -317,6 +400,16 @@ this machine.
 
 ### Changed
 
+- PNG files are Flate-compressed. `save` and `screenshot` stored the pixels unpacked, so
+  a Letter page at 100 dots per inch was 2.8 MB whatever was on it; the sample book's
+  page of text is now 180 KB, and a page with little on it less. The pixels are the
+  same, and the PPM files are what they were. The compressor is the one the test writer
+  had (`tools/deflate`), moved to `src/base/deflate` so that the viewer can use it;
+  `tools/deflate.h` still gives it to the writer and the tests under the names they
+  know. Rows are stored without PNG's row filters, which make pages larger. Saving takes
+  longer for it: about 85 ms a page at 100 dots per inch. Where ImageMagick is
+  installed, one more end-to-end run has it read the PNG of every page of the sample
+  file and holds the pixels to the PPM of the same page.
 - The window no longer shows one page at a time, centred. A page gone to (`page N`, `next`,
   Right, End) is at the top of the window, with the next page below it where there is room;
   only a document shorter than the window is centred.
@@ -371,6 +464,21 @@ this machine.
   (`pageText`), which is what search works on; `extractText` is those characters as UTF-8
   and gives what it gave for every line drawn in one go. `base/utf8` reads UTF-8 as well
   as writing it (`decodeUtf8`).
+- `Document::storedData` gives a stream's data as the file stores it, with its filters
+  still on and only the lock of a locked file taken off; `streamData` starts from it.
+  `--help` shows how to take pages out of a file. `Viewer::scaleOf` gives the scale any
+  page is shown at, where `scale` gave the current page's.
+- The code that writes values as PDF (numbers, names, strings, arrays and dictionaries)
+  moved out of `pdf/extract` into `pdf/write`, where `pdf/highlight` uses it as well;
+  `extract` writes what it wrote. `Document` says what an update of the file has to
+  know: its bytes, where its header and its last cross-reference section are and whether
+  that is a stream, whether the cross-reference data is used as written
+  (`xrefAsWritten`), and the key of an object in a locked file (`keyFor`). The line
+  `find` prints for a hit is a function of its own (`hitLine`), which `highlight` prints
+  too; a control character in the text of a hit is printed as `?` there, as in the other
+  reports, where it was printed as it is. `--help` shows how to highlight a phrase.
+- `text` with anything after it used to print the current page whatever that was; what
+  follows it is now a list of pages, and anything else is refused.
 - `dump` says of a font with an embedded TrueType program `embedded TrueType program read (101
   glyphs)`, or what is wrong with it, where it said `embedded program not read yet`; it still
   says that of CFF and Type 1 programs. A font descriptor that names a `/FontFile2` which is
@@ -574,6 +682,32 @@ this machine.
   divided between two pages,
   and reads every page of the document for every search (about two and a half seconds for
   3000 pages).
+- PNG files are packed with rows as they are, which suits text and flat colour and would
+  suit a page of photographs badly, and a picture is compressed whole in memory: a very
+  large one (the limit is 200 million pixels) takes a quarter of a minute and a few
+  gigabytes.
+- `save` with a list of pages names the files itself, with the page's number before the
+  ending of the name; where the number goes and how many digits it has cannot be chosen.
+  Two words after `save` are a file and a DPI when the second is a number, and pages and
+  a file otherwise.
+- minipdf does not draw the highlights it writes (`highlight`), nor any other annotation:
+  they show in other viewers, and have been seen only in Ghostscript's drawing of the
+  pages. The highlighter has one colour; what is marked is every place the pages have
+  the text, also inside longer words; there is no note with a highlight and no command
+  that takes one off. A highlight's height comes from the size of the type, not from the
+  letters. A file whose cross-reference data had to be rebuilt or corrected cannot be
+  added to, nor one locked against notes, nor a page that is no object of its own. A
+  page's list of annotations is rewritten into the page, and it has only been tried on
+  the project's own files.
+- Pages taken out of a file (`extract`) are the pages and no more: the document's
+  bookmarks, named destinations, page labels, form and structure stay behind, and a link
+  to a page that was not taken leads nowhere. The new file is not packed and not locked,
+  whatever the old one is, and the permissions of a locked file are not looked at. What
+  a page names in its resources comes along whether it is used or not. A page with
+  damaged content is copied as it is, with nothing said. Numbers, names and strings are
+  written anew from their values, numbers with 14 significant digits at most. A page
+  can be in the list once, and it has only been tried on the project's own files, with
+  Ghostscript and minipdf reading the result.
 - Images, form XObjects and text in Type 3 fonts are not drawn. Embedded CFF and
   Type 1 fonts are not read, and their text shows in the built-in font.
 - Zoom is by the keyboard only, in fixed steps, about the middle of the window: no Ctrl
