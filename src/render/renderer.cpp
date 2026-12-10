@@ -224,6 +224,7 @@ public:
 private:
     static int clipOf(const pdf::DisplayList& list, const pdf::DisplayList::Item& item) {
         if (item.kind == pdf::DisplayList::Item::Run) return item.index < list.runs.size() ? list.runs[item.index].clip : -1;
+        if (item.kind == pdf::DisplayList::Item::Image) return item.index < list.images.size() ? list.images[item.index].clip : -1;
         return item.index < list.shapes.size() ? list.shapes[item.index].clip : -1;
     }
 
@@ -547,6 +548,247 @@ private:
     Rect measured_;
 };
 
+// What stands for the rows of an image that its data does not have, where
+// the data is damaged or cut short: a grey, so that the picture is seen to
+// be incomplete where it would otherwise look finished, or not be there.
+const uint8_t kMissingRows = 0xD0;
+
+// An image on a pixmap: the matrix from the image's own pixels (across and
+// down from its top-left corner) to those of the pixmap, and the pixels of
+// the pixmap it can reach.
+struct ImagePlace {
+    Matrix m;
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+};
+
+// False when the image reaches no pixel of the pixmap, which is found out
+// before its data is unpacked: a tile draws only the pictures that lie in it.
+bool placeImage(const pdf::PlacedImage& placed, const Matrix& toDevice, const Pixmap& dst, ImagePlace& place) {
+    const pdf::Image& image = *placed.image;
+    const double w = image.width, h = image.height;
+    if (w < 1 || h < 1 || dst.w < 1 || dst.h < 1) return false;
+    const Matrix unit = placed.matrix.then(toDevice);
+    const Matrix m{unit.a / w, unit.b / w, -unit.c / h, -unit.d / h, unit.c + unit.e, unit.d + unit.f};
+    const double det = m.a * m.d - m.b * m.c;
+    for (double v : {m.a, m.b, m.c, m.d, m.e, m.f, det}) {
+        if (!std::isfinite(v)) return false;
+    }
+    // Squeezed flat by its matrix, it covers nothing.
+    if (!(std::fabs(det) > 1e-12)) return false;
+    double minX = 0, minY = 0, maxX = 0, maxY = 0;
+    const Point corners[4] = {m.apply({0, 0}), m.apply({w, 0}), m.apply({0, h}), m.apply({w, h})};
+    for (int i = 0; i < 4; ++i) {
+        minX = i ? std::min(minX, corners[i].x) : corners[i].x;
+        maxX = i ? std::max(maxX, corners[i].x) : corners[i].x;
+        minY = i ? std::min(minY, corners[i].y) : corners[i].y;
+        maxY = i ? std::max(maxY, corners[i].y) : corners[i].y;
+    }
+    place.m = m;
+    place.x0 = static_cast<int>(std::clamp(std::floor(minX), 0.0, static_cast<double>(dst.w)));
+    place.x1 = static_cast<int>(std::clamp(std::ceil(maxX), 0.0, static_cast<double>(dst.w)));
+    place.y0 = static_cast<int>(std::clamp(std::floor(minY), 0.0, static_cast<double>(dst.h)));
+    place.y1 = static_cast<int>(std::clamp(std::ceil(maxY), 0.0, static_cast<double>(dst.h)));
+    return place.x1 > place.x0 && place.y1 > place.y0;
+}
+
+// One pixel of an image onto the pixmap, through the clip when there is one.
+inline void putImagePixel(uint32_t& out, const uint8_t* colour, int cover) {
+    if (cover == 255) {
+        out = 0xFF000000u | (static_cast<uint32_t>(colour[0]) << 16) | (static_cast<uint32_t>(colour[1]) << 8) | colour[2];
+        return;
+    }
+    const uint32_t old = out;
+    uint32_t mixed = 0xFF000000u;
+    for (int c = 0; c < 3; ++c) {
+        const int shift = 16 - 8 * c;
+        const int before = static_cast<int>((old >> shift) & 0xFF);
+        mixed |= static_cast<uint32_t>((colour[c] * cover + before * (255 - cover) + 127) / 255) << shift;
+    }
+    out = mixed;
+}
+
+// The same as the general way below for an image that stands upright on
+// the pixmap and is shown smaller than it is, which is what the pictures
+// of most pages are: what a column of the pixmap covers of the image
+// across is the same in every row, and what a row covers down it the same
+// in every column, so both are worked out once and each row of the image
+// is gone through once.
+void paintUprightImage(const pdf::ImagePixels& image, const ImagePlace& place, Pixmap& dst, const std::vector<uint8_t>* mask) {
+    const int w = image.width, h = image.height, n = image.components;
+    const Matrix& m = place.m;
+    const double ux = 1 / m.a, vy = 1 / m.d;
+    const double spanU = std::fabs(ux), spanV = std::fabs(vy);
+    const bool manyAcross = spanU > 1, manyDown = spanV > 1;
+    const uint8_t* data = image.data.data();
+    const size_t stride = static_cast<size_t>(w) * static_cast<size_t>(n);
+
+    struct Column {
+        int i0 = 0, count = 0;       // the pixels of the image under it
+        float first = 0, last = 0;   // the parts of the first and the last of them that are
+        float width = 0;             // all of it together
+    };
+    std::vector<Column> columns(static_cast<size_t>(place.x1 - place.x0));
+    int from = place.x1, to = place.x0;   // the columns whose middles lie in the image
+    for (int x = place.x0; x < place.x1; ++x) {
+        const double u = ux * (x + 0.5 - m.e);
+        if (!(u >= 0 && u < w)) continue;
+        from = std::min(from, x);
+        to = x + 1;
+        const double u0 = manyAcross ? std::max(0.0, u - spanU / 2) : static_cast<int>(u);
+        const double u1 = manyAcross ? std::min(static_cast<double>(w), u + spanU / 2) : u0 + 1;
+        Column& column = columns[static_cast<size_t>(x - place.x0)];
+        column.i0 = static_cast<int>(u0);
+        const int i1 = std::min(w, static_cast<int>(u1) + (static_cast<int>(u1) < u1 ? 1 : 0));
+        column.count = i1 - column.i0;
+        column.first = static_cast<float>(std::min(column.i0 + 1.0, u1) - u0);
+        column.last = static_cast<float>(u1 - (i1 - 1));
+        column.width = static_cast<float>(u1 - u0);
+    }
+    if (to <= from) return;
+
+    std::vector<float> sums(static_cast<size_t>(to - from) * static_cast<size_t>(n));
+    for (int y = place.y0; y < place.y1; ++y) {
+        const double v = vy * (y + 0.5 - m.f);
+        if (!(v >= 0 && v < h)) continue;
+        const double v0 = manyDown ? std::max(0.0, v - spanV / 2) : static_cast<int>(v);
+        const double v1 = manyDown ? std::min(static_cast<double>(h), v + spanV / 2) : v0 + 1;
+        const int j0 = static_cast<int>(v0), j1 = std::min(h, static_cast<int>(v1) + (static_cast<int>(v1) < v1 ? 1 : 0));
+        std::fill(sums.begin(), sums.end(), 0.0f);
+        for (int j = j0; j < j1; ++j) {
+            const float down = static_cast<float>(std::min(j + 1.0, v1) - std::max(static_cast<double>(j), v0));
+            const uint8_t* row = j < image.rows ? data + static_cast<size_t>(j) * stride : nullptr;
+            float* sum = sums.data();
+            for (int x = from; x < to; ++x, sum += n) {
+                const Column& column = columns[static_cast<size_t>(x - place.x0)];
+                if (!row) {
+                    for (int c = 0; c < n; ++c) sum[c] += down * column.width * kMissingRows;
+                    continue;
+                }
+                const uint8_t* p = row + static_cast<size_t>(column.i0) * static_cast<size_t>(n);
+                float across[3] = {column.first * p[0], n == 3 ? column.first * p[1] : 0, n == 3 ? column.first * p[2] : 0};
+                if (column.count >= 2) {
+                    unsigned whole[3] = {0, 0, 0};
+                    const uint8_t* end = p + static_cast<size_t>(column.count - 1) * static_cast<size_t>(n);
+                    if (n == 3) {
+                        for (const uint8_t* q = p + 3; q < end; q += 3) {
+                            whole[0] += q[0];
+                            whole[1] += q[1];
+                            whole[2] += q[2];
+                        }
+                    } else {
+                        for (const uint8_t* q = p + 1; q < end; ++q) whole[0] += *q;
+                    }
+                    for (int c = 0; c < n; ++c) across[c] += static_cast<float>(whole[c]) + column.last * end[c];
+                }
+                for (int c = 0; c < n; ++c) sum[c] += down * across[c];
+            }
+        }
+        uint32_t* out = dst.px.data() + static_cast<size_t>(y) * static_cast<size_t>(dst.w);
+        const uint8_t* clip = mask ? mask->data() + static_cast<size_t>(y) * static_cast<size_t>(dst.w) : nullptr;
+        const float height = static_cast<float>(v1 - v0);
+        const float* sum = sums.data();
+        for (int x = from; x < to; ++x, sum += n) {
+            if (clip && clip[x] == 0) continue;
+            const float total = columns[static_cast<size_t>(x - place.x0)].width * height;
+            if (!(total > 0)) continue;
+            uint8_t colour[3];
+            for (int c = 0; c < 3; ++c) colour[c] = static_cast<uint8_t>(sum[n == 3 ? c : 0] / total + 0.5f);
+            putImagePixel(out[x], colour, clip ? clip[x] : 255);
+        }
+    }
+}
+
+// Paints an image. A pixel of the pixmap is painted when its middle lies in
+// the image, and painted whole: edges are not smoothed, so that the strips
+// and tiles a picture is often cut into meet without a line between them.
+//
+// Its colour is that of the image's pixel under its middle while a pixel of
+// the image is as large as one of the pixmap or larger, which keeps a
+// picture that is zoomed into sharp. Where the image has more pixels than
+// the pixmap, it is the mean of the pixels of the image that the pixel of
+// the pixmap covers, each by the part of it that is covered, which keeps a
+// picture that is shown smaller than it is smooth. For an image that is
+// turned, what a pixel covers is taken as the upright box around it.
+void paintImage(const pdf::ImagePixels& image, const ImagePlace& place, Pixmap& dst, const std::vector<uint8_t>* mask) {
+    const int w = image.width, h = image.height, n = image.components;
+    const Matrix& m = place.m;
+    const double det = m.a * m.d - m.b * m.c;
+    // Back from the pixmap to the image: u across it and v down it.
+    const double ux = m.d / det, uy = -m.c / det, vx = -m.b / det, vy = m.a / det;
+    const double spanU = std::fabs(ux) + std::fabs(uy), spanV = std::fabs(vx) + std::fabs(vy);
+    const bool manyAcross = spanU > 1, manyDown = spanV > 1;
+    if (m.b == 0 && m.c == 0 && (manyAcross || manyDown)) {
+        paintUprightImage(image, place, dst, mask);
+        return;
+    }
+    const uint8_t* data = image.data.data();
+    const size_t stride = static_cast<size_t>(w) * static_cast<size_t>(n);
+
+    for (int y = place.y0; y < place.y1; ++y) {
+        uint32_t* out = dst.px.data() + static_cast<size_t>(y) * static_cast<size_t>(dst.w);
+        const uint8_t* clip = mask ? mask->data() + static_cast<size_t>(y) * static_cast<size_t>(dst.w) : nullptr;
+        const double dy = y + 0.5 - m.f;
+        for (int x = place.x0; x < place.x1; ++x) {
+            if (clip && clip[x] == 0) continue;
+            const double dx = x + 0.5 - m.e;
+            const double u = ux * dx + uy * dy, v = vx * dx + vy * dy;
+            if (!(u >= 0 && u < w && v >= 0 && v < h)) continue;
+
+            uint8_t colour[3];
+            if (!manyAcross && !manyDown) {
+                const int i = static_cast<int>(u), j = static_cast<int>(v);
+                const uint8_t* p = j < image.rows ? data + static_cast<size_t>(j) * stride + static_cast<size_t>(i) * static_cast<size_t>(n) : nullptr;
+                for (int c = 0; c < 3; ++c) colour[c] = p ? p[n == 3 ? c : 0] : kMissingRows;
+            } else {
+                // The box of image pixels under this one, with the parts of
+                // the pixels along its edges that are inside it.
+                // (None of these is below 0, so a cast rounds them down.)
+                const double u0 = manyAcross ? std::max(0.0, u - spanU / 2) : static_cast<int>(u);
+                const double u1 = manyAcross ? std::min(static_cast<double>(w), u + spanU / 2) : u0 + 1;
+                const double v0 = manyDown ? std::max(0.0, v - spanV / 2) : static_cast<int>(v);
+                const double v1 = manyDown ? std::min(static_cast<double>(h), v + spanV / 2) : v0 + 1;
+                const int i0 = static_cast<int>(u0), i1 = std::min(w, static_cast<int>(u1) + (static_cast<int>(u1) < u1 ? 1 : 0));
+                const int j0 = static_cast<int>(v0), j1 = std::min(h, static_cast<int>(v1) + (static_cast<int>(v1) < v1 ? 1 : 0));
+                const double total = (u1 - u0) * (v1 - v0);
+                double sum[3] = {0, 0, 0};
+                for (int j = j0; j < j1; ++j) {
+                    const double down = std::min(j + 1.0, v1) - std::max(static_cast<double>(j), v0);
+                    if (j >= image.rows) {
+                        for (int c = 0; c < n; ++c) sum[c] += down * (u1 - u0) * kMissingRows;
+                        continue;
+                    }
+                    // The first pixel of the row by the part of it inside
+                    // the box, those between it and the last whole, which
+                    // is where the time goes, and the last by its part.
+                    const uint8_t* p = data + static_cast<size_t>(j) * stride + static_cast<size_t>(i0) * static_cast<size_t>(n);
+                    const double first = std::min(i0 + 1.0, u1) - u0;
+                    double across[3] = {first * p[0], n == 3 ? first * p[1] : 0, n == 3 ? first * p[2] : 0};
+                    if (i1 - i0 >= 2) {
+                        unsigned whole[3] = {0, 0, 0};
+                        const uint8_t* end = p + static_cast<size_t>(i1 - 1 - i0) * static_cast<size_t>(n);
+                        if (n == 3) {
+                            for (const uint8_t* q = p + 3; q < end; q += 3) {
+                                whole[0] += q[0];
+                                whole[1] += q[1];
+                                whole[2] += q[2];
+                            }
+                        } else {
+                            for (const uint8_t* q = p + 1; q < end; ++q) whole[0] += *q;
+                        }
+                        const double last = u1 - (i1 - 1);
+                        for (int c = 0; c < n; ++c) across[c] += whole[c] + last * end[c];
+                    }
+                    for (int c = 0; c < n; ++c) sum[c] += down * across[c];
+                }
+                if (!(total > 0)) continue;
+                for (int c = 0; c < 3; ++c) colour[c] = static_cast<uint8_t>(sum[n == 3 ? c : 0] / total + 0.5);
+            }
+
+            putImagePixel(out[x], colour, clip ? clip[x] : 255);
+        }
+    }
+}
+
 }  // namespace
 
 Matrix pageToDevice(const pdf::Document::Page& page, double scale, int* width, int* height) {
@@ -563,7 +805,10 @@ Matrix pageToDevice(const pdf::Document::Page& page, double scale, int* width, i
     }
 }
 
-void drawDisplayList(const pdf::DisplayList& list, const Matrix& toDevice, Pixmap& dst, GlyphCache& cache) {
+void drawDisplayList(const pdf::DisplayList& list, const Matrix& toDevice, Pixmap& dst, GlyphCache& cache,
+                     ImageCache* images) {
+    ImageCache ownImages;
+    if (!images) images = &ownImages;
     GlyphPainter painter(cache, dst.w, dst.h);
     ShapePainter shapes;
     ClipMasks clips(list, toDevice, dst, painter);
@@ -585,6 +830,14 @@ void drawDisplayList(const pdf::DisplayList& list, const Matrix& toDevice, Pixma
             }
             shapes.paintRun(list, at, end, toDevice, dst, clips.at(at), scratch);
             at = end - 1;
+            continue;
+        }
+        if (item.kind == pdf::DisplayList::Item::Image) {
+            if (item.index >= list.images.size() || !list.images[item.index].image) continue;
+            const pdf::PlacedImage& placed = list.images[item.index];
+            ImagePlace place;
+            if (!placeImage(placed, toDevice, dst, place)) continue;
+            paintImage(*images->get(*placed.image), place, dst, clips.at(at));
             continue;
         }
         if (item.index >= list.runs.size()) continue;

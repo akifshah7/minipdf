@@ -9,6 +9,7 @@
 #include "pdf/content.h"
 #include "pdf/document.h"
 #include "render/glyphcache.h"
+#include "render/imagecache.h"
 #include "render/pixmap.h"
 
 namespace minipdf {
@@ -18,8 +19,11 @@ namespace minipdf {
 // Also gives the pixmap size.
 Matrix pageToDevice(const pdf::Document::Page& page, double scale, int* width, int* height);
 
-// Draws a display list onto `dst`.
-void drawDisplayList(const pdf::DisplayList& list, const Matrix& toDevice, Pixmap& dst, GlyphCache& cache);
+// Draws a display list onto `dst`. The pixels of its images are taken from
+// `images` and kept there; without it they are unpacked for this drawing
+// alone.
+void drawDisplayList(const pdf::DisplayList& list, const Matrix& toDevice, Pixmap& dst, GlyphCache& cache,
+                     ImageCache* images = nullptr);
 
 // Draws a line of interface text in the built-in font with its baseline
 // starting at (x, baseline). Returns the x where the text ends.

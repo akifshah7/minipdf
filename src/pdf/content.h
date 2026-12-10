@@ -6,8 +6,10 @@
 #include <string>
 #include <vector>
 
+#include "base/geometry.h"
 #include "font/outline.h"
 #include "pdf/font.h"
+#include "pdf/image.h"
 
 namespace minipdf::pdf {
 
@@ -109,15 +111,29 @@ struct Shape {
     int clip = -1;
 };
 
+// An image where the page draws it.
+struct PlacedImage {
+    std::shared_ptr<const Image> image;
+    // Where on the page the square from (0, 0) to (1, 1) lies that the
+    // image fills: its first row along the side from (0, 1) to (1, 1), its
+    // last along the side from (0, 0) to (1, 0), each row from left to
+    // right. It is the matrix that was in force when the image was drawn.
+    Matrix matrix;
+    // What the image is clipped to: an entry of DisplayList::clips, or -1
+    // for the whole page.
+    int clip = -1;
+};
+
 // What a page draws, in page coordinates, ready to render at any zoom and to
-// search: text runs, filled shapes and lines. Images will join them.
+// search: text runs, filled shapes and lines, and images.
 struct DisplayList {
     std::vector<TextRun> runs;
     std::vector<Shape> shapes;
-    // The order they are painted in, each run and each shape once.
+    std::vector<PlacedImage> images;
+    // The order they are painted in, each run, shape and image once.
     struct Item {
-        enum Kind : uint8_t { Run, Shape } kind;
-        uint32_t index;  // into runs or shapes
+        enum Kind : uint8_t { Run, Shape, Image } kind;
+        uint32_t index;  // into runs, shapes or images
     };
     std::vector<Item> order;
     std::vector<ClipShape> clips;

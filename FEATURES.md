@@ -197,6 +197,34 @@ What works today (ticked), what is known to be wrong or missing in it, and every
 - [x] A shape or line of any size, also one that reaches millions of points beyond the page
   or is wider than it, covers the part of the page it should
 
+**Images**
+- [x] Images in grey and in red, green and blue: image XObjects (`Do`) in `DeviceGray` and
+  `DeviceRGB`, with 1, 2, 4, 8 or 16 bits to a sample, drawn where the matrix puts them,
+  at any size and angle, in paint order with the text and the shapes, and clipped by text
+  used as a clipping shape
+- [x] Their data unpacked from any of the filters that are read, alone or one inside
+  another, with predictors, also in a locked file: Flate, LZW, ASCII85, ASCIIHex and
+  RunLength
+- [x] `/Decode` arrays, which say what the samples stand for: a picture the other way
+  round, or one of its colours
+- [x] `CalGray`, `CalRGB` and `ICCBased` with one or three components, drawn as plain grey
+  and as plain red, green and blue
+- [x] Inline images (`BI`, `ID`, `EI`), with the short names of their entries and filters
+  and a colour space named in the page's resources
+- [x] A picture shown smaller than it is has, in each pixel, the mean of the pixels of the
+  image under it, so fine lines and small type in a scan stay there; one shown larger
+  keeps its pixels sharp
+- [x] A picture cut into strips or tiles, as many files have them, shows no line where
+  they meet
+- [x] Nothing of an image is unpacked until it is drawn, and the pixels kept are bounded
+  (64 MB), so a document of large pictures costs their memory only around the window,
+  and `find` and `text` do not read pictures at all
+- [x] Damaged image data: the rows before the damage are drawn and the rest of the
+  picture is grey; `dump` says which image, why, and how many rows it has
+- [x] The images that are not drawn yet are counted in `dump` by what they are (`images
+  packed with DCTDecode (JPEG)`, `images in the colour space Indexed`), and `dump` lists
+  each image that is drawn with its place, size, colour space, bits and filters
+
 **Viewer**
 - [x] A window that scrolls continuously through the whole document: the pages one under the
   other with a small gap between them, none wider than the window. A document shorter than
@@ -299,6 +327,9 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   glyphs, or of glyph N, as lines of `M`, `L`, `Q` and `Z` in the units of the font
 - [x] A file that cannot be opened, or a page that cannot be shown, ends the script with the reason
   on standard error and exit status 1
+- [x] `--help` lists the options, the keys and every script command with what it takes
+  and prints, and says what is not shown yet; `--version` prints the version (1.0.0),
+  which is set in one place, the `project()` line of `CMakeLists.txt`
 
 **Test tools**
 - [x] `tools/pdfwriter`: a PDF writer for tests (pages, standard fonts, positioned and wrapped text,
@@ -375,6 +406,16 @@ What works today (ticked), what is known to be wrong or missing in it, and every
 - [x] `mkpdf joins`: one small page of the three kinds of corner: open and closed paths, a
   rectangle with `B`, wide and thin lines, a corner too sharp for a point, a curve and a
   line through `cm`, each drawn with `0 j`, `1 j` and `2 j`
+- [x] `mkpdf images`: one page of pictures in grey and in colour: 1 to 16 bits, at their
+  size, smaller, larger and turned, packed with each filter, cut into strips, written
+  into the content, clipped by text and with text over them, and turned round by
+  `/Decode`. `pdfwriter` writes image XObjects (`Picture`, `Writer::addImage`,
+  `Page::image`) with any filters and entries
+- [x] `tests/images_with_ghostscript.py`: the images of that page against Ghostscript's
+  picture of it, pixel by pixel where they are shown at their size or larger and by
+  their mean where smaller; `tests/test_images.cpp`: the samples as numbers, the drawing
+  as pixels, every kind of image that is not drawn, damaged data, inline images, the
+  cache, and 3000 files damaged at random
 - [x] `tests/shapes_with_ghostscript.py`: the shapes and lines of those four pages against
   Ghostscript's pictures of them, at two sizes: where each is, how much ink it has, and its
   pixels (all but the three shapes with text across them or clipped by text, and the lines
@@ -394,9 +435,37 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   Ghostscript writes and locks. Real files will mostly open
   and show their text, in their own TrueType fonts where they embed those and in the built-in
   font otherwise; what follows is what they will miss.
-- **The image filters are refused.** DCT (JPEG), CCITT, JBIG2 and JPX streams are refused
-  with a message naming the filter. Those four only pack images, which are not drawn yet
-  either.
+- **JPEG pictures are not drawn**, which is what most photographs in a file are, and
+  neither are JPEG 2000, fax (CCITT) and JBIG2 ones, which is what most scans are: the
+  filters DCT, JPX, CCITT and JBIG2 are not read. Such an image is left out, with nothing
+  on the page to say so; `dump` counts it by its filter.
+- **Only grey and red, green and blue.** Images in an `Indexed` colour space (a palette,
+  which screenshots and drawings often have), in `DeviceCMYK`, `Lab`, `Separation` and
+  `DeviceN` are left out and counted the same way. So are image masks (`/ImageMask`),
+  which paint a colour through a bitmap, as some files draw their type or line art.
+- **Masks of images are not applied.** An image with `/SMask` or `/Mask`, which say where
+  it lets the page show through, is drawn whole, as a box: a logo with a soft edge or a
+  cut-out picture covers what is behind it. `dump` counts those.
+- **Profiles are not read.** A picture in `ICCBased`, `CalGray` or `CalRGB` has the colours
+  its numbers would have as plain grey or red, green and blue.
+- **Enlarged pictures are not smoothed, and their edges never are.** A picture shown
+  larger than it is has its pixels as squares, also where the file asks for smoothing
+  (`/Interpolate`); a low-resolution photograph looks coarser than in a viewer that
+  smooths. A picture that is turned has a stepped edge. Shown smaller, a turned picture
+  is a little softer than an upright one.
+- **A large picture takes a moment.** Unpacking a picture and painting it is done on the
+  main thread like the rest: a page that is one picture of 1700 by 2200 pixels takes
+  about 80 ms to come up in a window of ordinary size, where a page of text takes 16.
+  A picture of more than 64 MB of pixels is not kept and is unpacked again for every
+  tile of its page; one of more than 256 MB is not drawn.
+- **A damaged picture says so only in `dump`.** In the window its missing rows are grey,
+  with no strip that says why. Rows near the damage can be wrong, since damaged bytes
+  may unpack to something before they are found out.
+- **An inline image that is packed ends at the first `EI` by itself**, which the packed
+  bytes of a picture can hold by chance; the rest of the page is then misread. Where
+  the data is not packed its length is known, and this cannot happen.
+- **Images have been compared with Ghostscript on the project's own page only**, and the
+  only images from another program that have been drawn are the two from ImageMagick.
 - **Locked files open only with RC4 and an empty user password.** A file that needs a user
   password is refused, since there is nowhere to type one. So is a file encrypted with AES
   (`/V 4` and `/V 5`), which is what programs write since PDF 1.6, and one locked by another
@@ -530,8 +599,8 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   line numbers do to it has not been seen.
 - **Search is one command of the script mode.** The window has no search yet: nothing to
   type a word into, no highlights, no next and previous hit. `find` reads every page of
-  the document each time it is run (about two and a half seconds for the 3000 pages of the
-  sample book)
+  the document each time it is run, wherever the word is (about 1.3 seconds for the 3000
+  pages of the sample book, 0.45 for 1000)
   and prints where a hit starts and how long it is along its line, not yet a box around
   it.
 - **What search takes for the same letter.** Capitals and small letters of Latin, Greek and
@@ -693,8 +762,8 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   3000 pixels across; beyond that its corners begin to show.
 - **Shapes and lines have only been compared with Ghostscript on the project's own four
   pages.** No file from another program with shapes in it has been drawn.
-- Images and form XObjects are not drawn; `dump` counts them. A page with nothing else on
-  it comes up empty, with no notice in the window.
+- Form XObjects are not drawn, and neither are the images listed above; `dump` counts
+  them. A page with nothing else on it comes up empty, with no notice in the window.
 - **Zoom is by the keyboard, in fixed steps, about the middle of the window.** There is no
   zooming with Ctrl and the wheel about the mouse, no actual size, no scale to type in,
   and nothing in the window says what the zoom is. Plain plus and minus do nothing, and a
@@ -718,7 +787,8 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   (the whole process 63 MB for 35), and 61 MB for 38 at 1920 by 1080. Nothing is prepared
   to the sides, so a move sideways draws the tiles it uncovers when it gets there.
 - **Fonts and objects are kept until the file is closed.** The page pictures, the parsed
-  pages, the unpacked object streams and the glyph cache each have a limit; the fonts a
+  pages, the unpacked object streams, the glyph cache and the pixels of images each have
+  a limit; the fonts a
   document has loaded, each with its unpacked program, and the objects it has read have
   none. The sample book of 3000 pages stays at 35 MB scrolled from end to end, so it does
   not show what a long document with fonts of its own on many pages would cost.
@@ -875,12 +945,22 @@ What works today (ticked), what is known to be wrong or missing in it, and every
 - [ ] Line joins, caps, the miter limit and dashes (`j J M d`) for outlined text
 
 ### 4. Images
-- [ ] Image XObjects and inline images: 1 to 16 bits per component, all colour spaces above, decode
-  arrays, image masks, colour-key masks, soft masks
-- [ ] DCT (JPEG) decoding written by hand: baseline and progressive
+- [x] Image XObjects and inline images in grey and in red, green and blue: 1 to 16 bits
+  per component, decode arrays, every filter that is read
+- [ ] DCT (JPEG) decoding written by hand: baseline and progressive. Until then the
+  photographs of most files are left out
+- [ ] Images in the other colour spaces: `Indexed` first, which is a table to look up,
+  then `DeviceCMYK` and the rest with the colour spaces above
+- [ ] Image masks, colour-key masks and soft masks
 - [ ] CCITT Group 3 and 4 fax decoding
 - [ ] JBIG2 and JPEG 2000 decoding
-- [ ] Image scaling that stays sharp when zoomed in and smooth when zoomed out; an image cache
+- [x] Image scaling that stays sharp when zoomed in and smooth when zoomed out; an image cache
+- [ ] Smoothing of enlarged pictures where the file asks for it (`/Interpolate`), and
+  smoothed edges for pictures that are turned
+- [ ] A mark on the page where an image is left out, and a strip for a damaged one, so
+  that neither has to be looked for in `dump`
+- [ ] Large pictures unpacked on a worker thread, and kept smaller than they are where
+  they are shown smaller
 
 ### 5. Viewer
 - [x] Continuous scrolling through the document, by wheel and keys
@@ -964,11 +1044,17 @@ What works today (ticked), what is known to be wrong or missing in it, and every
 - [ ] Lazy page tree for documents with very many pages
 - [x] Large files to time against (`mkpdf book N`) and a `timing` command that prints how long
   the file took to open and the page took to read and draw
-- [ ] A benchmark run that fails when opening or paging gets slower
+- [ ] A benchmark run that fails when opening, paging or searching gets slower
+- [ ] The first page sooner: of the 130 ms from the start of the program to the first
+  page of a book in the window, 120 are SDL starting and the window opening, which a
+  file of one page takes as well; what of that can be put off or left out is not known
+- [ ] Search of a long document on worker threads, or its text kept between searches:
+  `find` reads and puts together every page each time, on one thread
 - [ ] Subpixel (LCD) text as an option
 
 ### 7. Test tools
-- [ ] `pdfwriter`: shapes, images, AES encryption, to test each feature above as it is built
+- [ ] `pdfwriter`: shapes, AES encryption, to test each feature above as it is built
+  (images it writes)
 - [ ] `mkpdf broken` kinds for the damage that only unit tests make today: bytes before the
   header, wrong stream lengths, a page tree that loops, changed line ends, and an update
   that is cut off or has a stale `startxref`
@@ -985,4 +1071,13 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   to be run one test after another
 - [ ] A quicker unit test run: it takes about two minutes, 70 seconds of them in
   `shapes_curves_agree_with_the_outline_point_by_point`, which tries 144 points in every
-  pixel of 42 pictures where only the pixels along an edge need more than one
+  pixel of 42 pictures where only the pixels along an edge need more than one. Under the
+  sanitizer build (`build/asan`) the whole run was stopped after ten minutes without an
+  end, so only groups of tests picked by name are run there today
+- [ ] A sanitizer run of the window that can pass: LeakSanitizer reports 1032 bytes
+  that libdbus keeps, which SDL calls as it starts, so every run that opens a window
+  under `build/asan` ends with status 1 though nothing of minipdf's own is reported. A
+  list of leaks to pass over, for that one, would let such runs be tests
+- [ ] Pictures from real files to draw: manuals and scans from elsewhere, of which there
+  are none on this machine; only the page of `mkpdf images` and two images from
+  ImageMagick have been drawn

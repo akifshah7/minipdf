@@ -5,6 +5,8 @@
 #include <cstdlib>
 #include <memory>
 
+#include "base/inflate.h"
+#include "pdf/error.h"
 #include "pdf/lexer.h"
 
 namespace minipdf::pdf {
@@ -292,6 +294,57 @@ bool undoPredictor(std::string& data, const PredictorParams& p, std::string* err
         undoTiff(data, rowBytes, static_cast<size_t>(p.colors), bits);
     }
     return true;
+}
+
+std::string_view undoFilters(std::string_view data, const std::vector<FilterStep>& steps, std::string& storage,
+                             std::string& problem) {
+    for (const FilterStep& step : steps) {
+        std::string unpacked;
+        if (step.kind == FilterKind::Unknown) {
+            throw NotSupported("the data is packed with " + step.name + ", which minipdf cannot read yet");
+        }
+        if (step.kind == FilterKind::Flate) {
+            const InflateResult result =
+                inflateZlib(reinterpret_cast<const uint8_t*>(data.data()), data.size(), unpacked, kMaxUnpacked);
+            if (!result.complete) {
+                if (problem.empty()) {
+                    problem = "its compressed data is damaged " + std::to_string(result.consumed) + " bytes in (" + result.error + ")";
+                }
+            } else if (result.checksumPresent && !result.checksumOk && problem.empty()) {
+                problem = "its compressed data does not match its checksum";
+            }
+        } else {
+            DecodeResult result;
+            const char* what = "";
+            if (step.kind == FilterKind::Lzw) {
+                what = "LZW";
+                result = decodeLzw(data, step.earlyChange, unpacked, kMaxUnpacked);
+            } else if (step.kind == FilterKind::Ascii85) {
+                what = "ASCII85";
+                result = decodeAscii85(data, unpacked, kMaxUnpacked);
+            } else if (step.kind == FilterKind::AsciiHex) {
+                what = "ASCIIHex";
+                result = decodeAsciiHex(data, unpacked, kMaxUnpacked);
+            } else {
+                what = "run-length";
+                result = decodeRunLength(data, unpacked, kMaxUnpacked);
+            }
+            if (!result.complete && problem.empty()) {
+                problem = std::string("its ") + what + " data is damaged " + std::to_string(result.consumed) + " bytes in (" +
+                          result.error + ")";
+            }
+        }
+
+        // Only the two compressing filters have predictors.
+        if (step.kind == FilterKind::Flate || step.kind == FilterKind::Lzw) {
+            std::string why;
+            if (!undoPredictor(unpacked, step.predictor, &why)) throw PdfError("the data is stored with " + why);
+        }
+
+        storage = std::move(unpacked);
+        data = storage;
+    }
+    return data;
 }
 
 }  // namespace minipdf::pdf

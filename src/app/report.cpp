@@ -201,6 +201,33 @@ void printShapes(const pdf::PageContent& content, std::ostream& out) {
     }
 }
 
+// The images of a page: where each lies (the box around its four corners),
+// what it is, and what is wrong with its data, which is unpacked to know.
+void printImages(Viewer& viewer, const pdf::PageContent& content, std::ostream& out) {
+    char line[160];
+    std::snprintf(line, sizeof line, "  images %10s %9s %9s %9s  %s\n", "x0", "y0", "x1", "y1", "picture");
+    out << line;
+    for (const pdf::PlacedImage& placed : content.list.images) {
+        const pdf::Image& image = *placed.image;
+        const Point corners[4] = {placed.matrix.apply({0, 0}), placed.matrix.apply({1, 0}), placed.matrix.apply({0, 1}),
+                                  placed.matrix.apply({1, 1})};
+        Rect box{corners[0].x, corners[0].y, corners[0].x, corners[0].y};
+        for (const Point& p : corners) box = {std::min(box.x0, p.x), std::min(box.y0, p.y), std::max(box.x1, p.x), std::max(box.y1, p.y)};
+        std::snprintf(line, sizeof line, "         %10.2f %9.2f %9.2f %9.2f  ", box.x0, box.y0, box.x1, box.y1);
+        out << line << image.width << " x " << image.height << " pixels, " << image.colorSpace << ", "
+            << plural(static_cast<size_t>(image.bits), "bit", "bits") << " a sample";
+        if (image.inlined) out << ", written into the content";
+        for (size_t i = 0; i < image.filters.size(); ++i) out << (i ? ", " : ", packed with ") << image.filters[i];
+        if (image.masked) out << "  (its mask is not applied)";
+        const std::shared_ptr<const pdf::ImagePixels> pixels = viewer.imageCache().get(image);
+        if (!pixels->problem.empty()) {
+            out << "  (damaged: " << pixels->problem << "; " << pixels->rows << " of its " << image.height
+                << (image.height == 1 ? " row is" : " rows are") << " drawn)";
+        }
+        out << "\n";
+    }
+}
+
 }  // namespace
 
 void printPageDump(Viewer& viewer, int pageIndex, std::ostream& out) {
@@ -252,6 +279,7 @@ void printPageDump(Viewer& viewer, int pageIndex, std::ostream& out) {
     if (lines > 0) out << (fills > 0 ? ", " : "") << plural(lines, "line", "lines");
     if (c->list.shapes.empty()) out << "none";
     out << "\n";
+    out << "  images     " << (c->list.images.empty() ? std::string("none") : std::to_string(c->list.images.size())) << "\n";
 
     out << "  not drawn  ";
     std::vector<std::string> gaps;
@@ -277,6 +305,7 @@ void printPageDump(Viewer& viewer, int pageIndex, std::ostream& out) {
 
     if (!c->list.runs.empty()) printRuns(*c, out);
     if (!c->list.shapes.empty()) printShapes(*c, out);
+    if (!c->list.images.empty()) printImages(viewer, *c, out);
 }
 
 void printPageGlyphs(Viewer& viewer, int pageIndex, std::ostream& out) {

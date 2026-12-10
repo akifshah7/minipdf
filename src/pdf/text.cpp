@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <string_view>
+#include <type_traits>
 #include <vector>
 
 #include "base/utf8.h"
@@ -21,8 +24,18 @@ void appendGlyphText(std::string& out, const TextRun& run, const Glyph& g) {
     else appendUtf8(out, g.unicode ? g.unicode : 0xFFFD);
 }
 
+// One glyph of the page. A page of text has thousands, and they are gone
+// through, and moved, several times over, so an item is plain data and has
+// no storage of its own: the text of a glyph is the font's, which the
+// display list keeps for as long as it is there, or else one character.
 struct Item {
-    std::string text;
+    const char* fontText = nullptr;  // what the font says the code stands for, when it says
+    char character[4] = {};          // else the glyph's character as UTF-8
+    uint32_t textLength = 0;
+    std::string_view text() const { return {fontText ? fontText : character, textLength}; }
+    // False when a damaged matrix has left it with numbers that cannot be
+    // sorted or are too large to work with.
+    bool sound = true;
     bool space = false;      // a space character of the file's own
     bool lineStart = false;  // the page moved to another line before it
     bool afterGlyph = false; // on the same line as the item before it
@@ -34,6 +47,7 @@ struct Item {
     double em = 0;                  // the height of its type on the page
     double ux = 1, uy = 0;          // the direction its line runs in
 };
+static_assert(std::is_trivially_copyable_v<Item>);
 
 // Says of an item whether it starts a line or goes on the line of the item
 // before it, and how far from that one it is: a line ends where the text
@@ -117,9 +131,7 @@ void mendLines(std::vector<Item>& items) {
         for (size_t i = line.begin; i < line.end; ++i) {
             const Item& item = items[i];
             line.size = std::max(line.size, item.em);
-            for (double v : {item.startX, item.startY, item.endX, item.endY, item.em, item.ux, item.uy}) {
-                if (!(std::fabs(v) < 1e12)) line.sound = false;
-            }
+            if (!item.sound) line.sound = false;
         }
         lines.push_back(line);
         begin = line.end;
@@ -149,7 +161,7 @@ void mendLines(std::vector<Item>& items) {
                 Piece& piece = pieces.back();
                 ++piece.count;
                 piece.to = std::max({piece.to, from, to});
-                piece.text += item.text;
+                piece.text += item.text();
             }
         }
         std::stable_sort(pieces.begin(), pieces.end(), [](const Piece& a, const Piece& b) { return a.from < b.from; });
@@ -860,7 +872,7 @@ private:
 };
 
 // Whether text starts with a character of Chinese, Japanese or Korean.
-bool writtenWithoutSpaces(const std::string& text) {
+bool writtenWithoutSpaces(std::string_view text) {
     if (text.size() < 3) return false;
     const unsigned char a = static_cast<unsigned char>(text[0]), b = static_cast<unsigned char>(text[1]),
                         c = static_cast<unsigned char>(text[2]);
@@ -892,10 +904,7 @@ void putInReadingOrder(std::vector<Item>& items) {
         while (line.end < items.size() && !items[line.end].lineStart) ++line.end;
         line.angle = std::atan2(items[begin].uy, items[begin].ux);
         for (size_t i = line.begin; i < line.end; ++i) {
-            const Item& item = items[i];
-            for (double v : {item.startX, item.startY, item.endX, item.endY, item.em, item.ux, item.uy}) {
-                if (!(std::fabs(v) < 1e12)) line.sound = false;
-            }
+            if (!items[i].sound) line.sound = false;
         }
         lines.push_back(line);
         begin = line.end;
@@ -966,7 +975,7 @@ void putInReadingOrder(std::vector<Item>& items) {
             } else {
                 // In the scripts that are written without spaces a line can
                 // be broken after any character, so each is a word here.
-                if (!inWord || (item.afterGlyph && item.gap > kWordGap && i != segment.first) || writtenWithoutSpaces(item.text)) {
+                if (!inWord || (item.afterGlyph && item.gap > kWordGap && i != segment.first) || writtenWithoutSpaces(item.text())) {
                     ++segment.words;
                 }
                 inWord = true;
@@ -1046,6 +1055,10 @@ PageText pageText(const DisplayList& list) {
     // lines put in the order they are read in; then, line by line, where the
     // gaps are spaces.
     std::vector<Item> items;
+    size_t glyphs = 0;
+    for (const TextRun& run : list.runs) glyphs += run.glyphs.size();
+    items.reserve(glyphs);
+    static const std::string none;
 
     for (const TextRun& run : list.runs) {
         const double em = std::hypot(run.c, run.d);       // glyph height on the page
@@ -1057,8 +1070,17 @@ PageText pageText(const DisplayList& list) {
 
         for (const Glyph& g : run.glyphs) {
             Item item;
-            appendGlyphText(item.text, run, g);
-            item.space = item.text == " " || item.text == "\xC2\xA0";
+            const std::string& fontText = run.font ? run.font->textOf(g.code, g.codeBytes) : none;
+            if (!fontText.empty()) {
+                item.fontText = fontText.data();
+                item.textLength = static_cast<uint32_t>(fontText.size());
+            } else {
+                std::string character;
+                appendUtf8(character, g.unicode ? g.unicode : 0xFFFD);
+                character.copy(item.character, sizeof item.character);
+                item.textLength = static_cast<uint32_t>(character.size());
+            }
+            item.space = item.text() == " " || item.text() == "\xC2\xA0";
             item.run = static_cast<size_t>(&run - list.runs.data());
             item.glyph = static_cast<size_t>(&g - run.glyphs.data());
             item.em = em;
@@ -1075,6 +1097,9 @@ PageText pageText(const DisplayList& list) {
             item.startY = startY;
             item.endX = startX + advance * (run.vertical ? run.c : run.a);
             item.endY = startY + advance * (run.vertical ? run.d : run.b);
+            for (double v : {item.startX, item.startY, item.endX, item.endY, item.em, item.ux, item.uy}) {
+                if (!(std::fabs(v) < 1e12)) item.sound = false;
+            }
             setAfter(item, items.empty() ? nullptr : &items.back());
             items.push_back(std::move(item));
         }
@@ -1105,7 +1130,8 @@ PageText pageText(const DisplayList& list) {
         for (size_t from = begin; from < end;) {
             size_t to = from + 1;
             while (to < end && items[to].run == items[from].run) ++to;
-            const double gap = letterGap(items, from, to);
+            // A line that one operator drew has been judged already.
+            const double gap = from == begin && to == end ? lineGap : letterGap(items, from, to);
             for (size_t i = from; i < to && gap > 0; ++i) usual[i - begin] = gap;
             from = to;
         }
@@ -1125,7 +1151,7 @@ PageText pageText(const DisplayList& list) {
             const bool sameRun = i > begin && items[i - 1].run == item.run;
             const double letters = sameRun || lineGap > 0 ? usual[i - begin] : 0;
             if (item.afterGlyph && item.gap - letters > kWordGap && !atLineStart && out.back() != ' ') add(' ', putIn);
-            for (char32_t c : decodeUtf8(item.text)) add(c, from);
+            for (char32_t c : decodeUtf8(item.text())) add(c, from);
         }
         begin = end;
     }

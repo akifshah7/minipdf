@@ -20,9 +20,9 @@ at once and scrolls through it faster than a key repeats.
    and text state. It reads tokens straight from the lexer, without building objects.
 4. **Display list** (`DisplayList` in `content.h`): what the page draws, in page coordinates and
    independent of zoom. One list serves drawing at any size, text extraction, search and,
-   later, selection. It holds text runs, filled shapes and lines, with the order they are painted in, and
-   the shapes that text in the clipping render modes clips what follows to; images will be
-   added as a further item kind in that order.
+   later, selection. It holds text runs, filled shapes and lines, and images, with the order
+   they are painted in, and the shapes that text in the clipping render modes clips what
+   follows to. Of an image it holds where it lies and what it is, not its pixels.
 5. **Renderer** (`src/render`): draws a display list onto a `Pixmap` through a page-to-pixel
    matrix that carries zoom, page rotation and the crop box.
 6. **Viewer** (`src/view/viewer`): the document, where its pages lie under one another, how far
@@ -37,9 +37,9 @@ at once and scrolls through it faster than a key repeats.
 | Folder | Contents |
 | --- | --- |
 | `src/base` | file mapping, Flate decompression (`inflate`) and compression (`deflate`), MD5 and RC4, points and matrices, UTF-8 |
-| `src/pdf` | lexer, parser, objects, document, repair, filters, the keys of locked files (`crypt`), encodings, CMaps and ToUnicode maps, fonts, content interpreter, text extraction, search, pages copied into a file of their own (`extract`), highlights added to a file (`highlight`), values written as PDF for both (`write`) |
+| `src/pdf` | lexer, parser, objects, document, repair, filters, the keys of locked files (`crypt`), encodings, CMaps and ToUnicode maps, fonts, images (`image`), content interpreter, text extraction, search, pages copied into a file of their own (`extract`), highlights added to a file (`highlight`), values written as PDF for both (`write`) |
 | `src/font` | the built-in font, the glyph list (glyph name to character) and the metrics of the 14 standard fonts; the reader of TrueType font programs (`truetype`) and the outlines it gives (`outline`), which is also how a page's paths are kept; the `*_data.inc` files are made by `scripts/make_font_tables.py` |
-| `src/render` | rasterizer, pixmap (and PNG/PPM output), outlines made into polygons (`flatten`), lines made into shapes (`stroke`), glyph cache, page renderer |
+| `src/render` | rasterizer, pixmap (and PNG/PPM output), outlines made into polygons (`flatten`), lines made into shapes (`stroke`), glyph cache, the pixels kept of images (`imagecache`), page renderer |
 | `src/view` | viewer state, page fitting, caches |
 | `src/app` | `main`, the SDL window, the script mode and its reports |
 | `tools` | test tools: the PDF writer (`pdfwriter`), which packs with the compressor in `src/base`, the other filters in the writing direction (`encoders`), a TrueType font writer (`ttfwriter`) with the font the samples embed (`samplefont`), and `mkpdf`, which writes sample files. Nothing here runs Ghostscript |
@@ -123,7 +123,8 @@ and the page none, since all of it is there. A length that is right is used as i
 whatever the data holds. Reading through a file for repair skips stream data the same way.
 
 **Compressed files.** Three things in a file can be Flate-compressed, and all go through
-`Document::streamData`, the one place stream data is handed out:
+`Document::streamData`, the one place stream data is handed out (but for the data of
+images, which is unpacked when they are drawn, by the same code: see Images):
 
 - *Page content* is unpacked each time a page is read; the parsed page is what is kept.
 - *Object streams* hold most objects of a newer file (PDF 1.5), packed together. One is unpacked
@@ -264,8 +265,8 @@ A page the page tree lists but whose object cannot be read keeps its place, so t
 keep their numbers. A file in which no listed page can be read does not open. A page fails when
 its content is missing, or when its content had problems and nothing in it could be drawn; a page
 that draws something is shown, with its problems as warnings in `dump`. Content that is
-understood but not drawn yet (images, shadings) is not a failure: a page of nothing
-else still comes up empty, and `dump` says what was left out.
+understood but not drawn yet (images of the kinds that are not read, shadings) is not a
+failure: a page of nothing else still comes up empty, and `dump` says what was left out.
 
 In script mode, `dump`, `text`, `save` and `timing` fail on a page that cannot be shown: the
 script stops there with the reason on standard error and exit status 1. Turning to the page and
@@ -857,6 +858,86 @@ What is decided here:
   wider than the page covers it.
 - *Colour.* A line drawn in a pattern (`/P1 SCN`) is left out and counted, like a fill.
 
+**Images** (`pdf/image`, `render/imagecache`, `render/renderer`). `Do` with an image
+XObject, and an image written into the content between `BI` and `EI`, paint a picture into
+the square that the matrix of the moment makes of the one from (0, 0) to (1, 1). Drawn are
+images in grey and in red, green and blue, with 1, 2, 4, 8 or 16 bits to a sample and a
+`/Decode` array, packed with any of the filters that are read. An image is an item of the
+display list (`PlacedImage`): the image, its matrix, and the text clip in force. What is
+decided here:
+
+- *The pixels are not in the display list.* A page of a scanned manual is one picture of
+  tens of megabytes, and the parsed pages near the current one are kept (32 of them), as
+  are the pages `find` goes through. So an `Image` is what the dictionary says and where
+  the data lies, and nothing of the data is read until the image is drawn. `find` and
+  `text` never unpack a picture.
+- *An image unpacks itself.* It keeps the file (which a document shares with it), the
+  place and length of its data, the key of a locked file and its filters with their
+  settings (`FilterStep`), and `Image::pixels` undoes them with `undoFilters`, which is
+  the loop that was in `Document::streamData` and is still what that runs. So drawing
+  needs no `Document`, a display list can be drawn after its document is gone, as the
+  tests do, and unpacking can move to another thread with the drawing.
+- *One image for each object.* `Document::image` loads an image XObject once, like a
+  font, so the logo on every page is one `Image` with one number (`Image::id`), which is
+  what its pixels are kept under. An inline image is a new one each time its page is read
+  and holds a copy of its data, which is short.
+- *Pixels are bytes.* Whatever the samples are, `Image::pixels` gives one byte for each
+  component of each pixel with `/Decode` applied (`ImagePixels`), through a table of what
+  each sample value stands for. Of 16 bits the first byte counts. That is what is drawn
+  from and what is kept.
+- *What is kept is bounded* (`ImageCache`). The viewer keeps the pixels of the images
+  drawn last, 64 MB of them, the one used longest ago going first, so that the next tile
+  of a page, or the page drawn again, does not unpack its pictures again. An image whose
+  pixels would not fit by themselves is unpacked every time it is drawn. Paging through
+  ten pages that are each one picture of 1700 by 2200 pixels (11 MB of pixels), the
+  process levels off 75 MB above what it has for a book of text, and stays there going
+  back and forth.
+- *A pixel is painted when its middle is in the image, and painted whole.* The edges of
+  an image are not smoothed as those of shapes are. Pictures are often cut into strips
+  or tiles that meet edge to edge, and two smoothed edges that meet inside a pixel let
+  the paper show between them (see Edges that meet); by the middle, every pixel belongs
+  to one strip. Ghostscript paints images the same way, which is what lets the two be
+  compared pixel by pixel. An image that is turned has a stepped edge for it.
+- *Larger: the pixel under the middle. Smaller: the mean.* Where a pixel of the image is
+  as large as one of the picture or larger, the picture's pixel takes the colour of the
+  image's pixel under its middle: PDF asks for no smoothing unless the image has
+  `/Interpolate`, which is not read, and it keeps a screenshot that is zoomed into
+  sharp. Where the image has more pixels than the picture, taking one of them would
+  drop the others, and fine lines and small type would come and go; the picture's pixel
+  is then the mean of the image's pixels it covers, each by the part of it that is
+  covered. That is exact for an image that stands upright; for one that is turned, what
+  a pixel covers is taken as the upright box around it, which is a little too much. Each
+  direction is judged by itself, so a picture can be smaller across and larger down.
+- *Upright images go a quicker way* (`paintUprightImage`). What a column of the picture
+  covers of the image is the same in every row, and what a row covers the same in every
+  column, so both are worked out once. The page of one picture above takes about 45 ms
+  to unpack and 35 ms to paint at the size of the window; drawn again, the 35.
+- *A tile draws the images that reach it.* Whether an image reaches a pixel of the
+  picture is found from its corners before its data is asked for. Every pixel is worked
+  out from where its middle lies on the page, so tiles meet without a seam, as for text.
+- *Damaged data is seen.* The rows that unpack before the damage are the picture's and
+  are drawn; the rows that are missing are painted grey, not left as paper, so that a
+  picture that is cut off does not pass for one that ends there, and one with no data at
+  all is a grey box and not nothing. `dump` unpacks the page's images to say which are
+  damaged and how many rows each has; the window has no strip for it.
+- *What is not drawn is counted by what it is.* An image packed with a filter that is
+  not read (`images packed with DCTDecode (JPEG)`), in a colour space that is not grey
+  or red, green and blue (`images in the colour space Indexed`), an image mask, one with
+  a number of bits there is none of, or of a size that cannot be read or is beyond 256 MB
+  of pixels: each is left out and counted under `not drawn` in `dump`, by kind, when
+  the page is read, since all of that is in the dictionary.
+- *Colour spaces by their components.* `DeviceGray` and `DeviceRGB`, and the spaces that
+  are those with a profile or a white point: `CalGray`, `CalRGB`, and `ICCBased` with one
+  or three components. The profile is not read, so such a picture has the colours its
+  numbers would have as plain grey or red, green and blue.
+- *Masks are not read.* `/SMask` and `/Mask` say where an image lets the page show
+  through. Such an image is drawn whole, and `dump` counts it.
+- *Where an inline image ends.* Its data follows `ID` and is no PDF syntax: the bytes of
+  a picture can say `EI` anywhere. Where the data is not packed, its length follows from
+  its size, and `EI` is looked for after that many bytes. Where it is packed, or the size
+  does not lead to an `EI`, the data ends at the first `EI` that stands alone, with white
+  space either side, as before images were drawn.
+
 **Text extraction** (`pdf/text`). The text starts out in drawing order, with a line break where
 the baseline moves or the text goes back along it, and a space where there is a gap wider
 than a fifth of the type size. Lines that were drawn in pieces are then put together, and
@@ -1059,7 +1140,16 @@ is decided here:
   picture needs.
 - *Every page is read for every search.* Nothing of the text is kept between two
   searches beyond the parsed pages the viewer keeps anyway: the 3000 pages of the sample
-  book take about two and a half seconds, most of it reading the pages.
+  book take about 1.3 seconds, wherever in the book the word is, a third of it reading
+  the pages, more than half putting their text together and the rest comparing. It was
+  two and a half seconds, and the difference was no work on the text: each glyph of a
+  page was an item with a string of its own in a list that grew as it was filled, a
+  megabyte for a page of 3400 glyphs, which the allocator handed back to the system and
+  fetched again for every page; and the content interpreter searched the built-in font
+  for every glyph it placed. An item is now plain data in a list of the right size from
+  the start, with its text left where the font keeps it (`Item` in `pdf/text`), and
+  whether the built-in font has a character is read off a table
+  (`font::builtinHasGlyph`).
 
 **Lists of pages in a script** (`parsePageList` in `pdf/extract`). `text`, `save`,
 `extract` and `highlight` take pages written as one number, a range or several of either with commas
@@ -1430,6 +1520,39 @@ open.
   Ghostscript tries gets no ink from it, or too much; that such shapes are right is what the
   unit tests say. The three shapes of the first page with text across them or clipped by text
   are left out, since Ghostscript's letters are another font's.
+- `test_images` covers images the same two ways. As numbers: the bytes that samples of 1
+  to 16 bits become, in grey and in colour, with rows that end inside a byte; what
+  `/Decode` makes of them; the same pixels from an image packed with each filter and
+  predictor, alone and one inside another, in a file that is plain, compressed, packed
+  and locked both ways; which colour spaces are taken for grey and for red, green and
+  blue; and each kind of image that is not drawn, counted under its own name. As pixels:
+  a picture of four colours is where its matrix puts it, upright, turned by quarters,
+  mirrored and on a turned page, with nothing painted around it; a picture shown larger
+  has its pixels with no grey between them, and one shown smaller the mean of what each
+  pixel covers, also where three pixels go into two; a picture of one colour covers the
+  pixels of its area whichever way it lies; a picture cut into strips is, shown larger,
+  pixel for pixel the picture whole, and shown smaller lets none of the ground under it
+  through; a black picture clipped by text is that text in black; and a page of
+  pictures drawn in parts of 41 by 37 pixels is the page drawn whole. Data that stops
+  early or is overwritten gives the rows before it and grey for the rest. Inline images
+  are read with their short names, packed five ways, with `EI` among their bytes, with a
+  colour space of the page's own, and without an end. The cache is held to its limit and
+  its order, and 3000 files damaged at random must neither crash nor hang. The two files
+  from ImageMagick in `test_filters`, one image each, are now drawn, and their pixels
+  held to the samples they were made from.
+- `tests/images_with_ghostscript.py` has Ghostscript draw the page of `mkpdf images` at
+  100 and 172 dots per inch and compares the pictures image by image. The 20 that are
+  shown at their size or larger are compared pixel by pixel, since both programs take the
+  pixel of the image under the middle of each pixel: they differ by half a level of 255
+  on average (1.4 for the one whose green `/Decode` turns round, which Ghostscript
+  rounds another way), and three pixels in a thousand, those on the line between two
+  pixels of an image, by more than a tenth. The one shown smaller is compared with
+  Ghostscript's picture at four times the size, scaled down, which is the mean as well:
+  within 3 levels on average, and half a level in the colour of the whole. The two with
+  text across them or clipped by text are left out. The limits sit a little above those
+  numbers: one pixel in a hundred and 1.6 levels on average for the 20, and 4.5 levels
+  and one level of colour for the smaller one. A picture upside down, mirrored or a
+  pixel out of place is far beyond them.
 - `test_search` covers search: which glyph each character of the page's text came from
   (the file's own spaces, the ones put back in, a code that stands for two letters); the
   folding, letter by letter where the case table has its exceptions; and hits with their
@@ -1570,8 +1693,11 @@ open.
   dashes, which cut a path into pieces before it is made into a line; the settings are
   already read. A clipping path is a mask
   like the one text makes, built from a path.
-- **Images**: a new item kind in the display list, in the paint order with the runs and
-  shapes.
+- **The rest of images**: a decoder for JPEG, JPEG 2000 or fax data is one more filter
+  for `undoFilters`, and the other colour spaces one more way to make an `ImagePixels`
+  from samples; neither changes the display list or the drawing. A mask needs a value
+  for each pixel of how much of it is painted, which `paintImage` can take as it takes
+  the clip.
 - **Font programs**: TrueType programs are drawn from. CFF and Type 1 programs will give the
   same `Outline`, with the cubic curves that paths already use, and a number like
   `TrueType::id` for the cache key; nothing else in the renderer changes.

@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace minipdf::pdf {
 
@@ -50,5 +51,29 @@ struct PredictorParams {
 // and the one to its left. Returns false, with the reason, for settings that
 // are invalid; the data is then unchanged.
 bool undoPredictor(std::string& data, const PredictorParams& params, std::string* error);
+
+// One of a stream's filters with its settings, as its dictionary gives them
+// (Document::filterSteps): what it takes to unpack the data later, with
+// nothing more to look up in the file.
+enum class FilterKind { Unknown, Flate, Lzw, Ascii85, AsciiHex, RunLength };
+struct FilterStep {
+    FilterKind kind = FilterKind::Unknown;
+    std::string name;            // as the file names it
+    bool earlyChange = true;     // of LZW
+    PredictorParams predictor;   // of Flate and LZW
+};
+
+// How many bytes one stream may unpack to.
+const size_t kMaxUnpacked = size_t(1) << 28;
+
+// Undoes a stream's filters in order. The view points into `data` when
+// there is nothing to undo, and into `storage` otherwise. When the packed
+// data is damaged or cut short, what could be unpacked before that point is
+// returned and `problem` says what is wrong: the first filter's problem,
+// since the ones after it run on what the damaged one gave. Throws
+// NotSupported at a filter that minipdf cannot read, and PdfError for a
+// predictor whose settings are invalid.
+std::string_view undoFilters(std::string_view data, const std::vector<FilterStep>& steps, std::string& storage,
+                             std::string& problem);
 
 }  // namespace minipdf::pdf

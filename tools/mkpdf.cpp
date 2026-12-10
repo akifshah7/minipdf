@@ -81,6 +81,11 @@ const char* const kUsage =
     "                           one small page of PDF's three kinds of corner for a line:\n"
     "                           the same paths drawn with a miter join (0 j), a round join\n"
     "                           (1 j) and a bevel join (2 j), side by side\n"
+    "  mkpdf [OPTIONS] images OUT.pdf\n"
+    "                           one page of images in grey and in red, green and blue:\n"
+    "                           1 to 16 bits to a sample, shown smaller, larger and turned,\n"
+    "                           packed with each filter, cut into strips, written into the\n"
+    "                           content, clipped by text, and turned round by /Decode\n"
     "  mkpdf font OUT.ttf       the font those files embed, as a TrueType font file\n"
     "  mkpdf [OPTIONS] glyphs OUT.pdf\n"
     "                           every character the viewer's built-in font can draw, in\n"
@@ -2323,6 +2328,174 @@ void joinsSample(Writer& w) {
                 "Round: an arc around the corner, as wide as the line. Bevel: cut off straight across.");
 }
 
+// A picture to try images on, as the red, green and blue of its pixels from
+// the top-left one on: a blend from corner to corner, a pale disc with a
+// dark ring, a black square in the top-left corner and a white one in the
+// bottom-right, which say which way up it is, and at the right a patch of
+// lines one pixel wide, which say how it is scaled.
+std::vector<int> samplePicture(int w, int h) {
+    std::vector<int> rgb;
+    rgb.reserve(static_cast<size_t>(w) * static_cast<size_t>(h) * 3);
+    const double cx = 0.42 * w, cy = 0.5 * h, r = 0.3 * std::min(w, h), corner = 0.12 * std::min(w, h);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            int red = 40 + 200 * x / std::max(1, w - 1), green = 60 + 150 * y / std::max(1, h - 1), blue = 220 - 180 * x / std::max(1, w - 1);
+            const double d = std::hypot(x + 0.5 - cx, y + 0.5 - cy);
+            if (d < r) {
+                red = 250;
+                green = 240 - static_cast<int>(60 * d / r);
+                blue = 170;
+            } else if (d < 1.15 * r) {
+                red = green = blue = 40;
+            }
+            if (x >= 0.8 * w && x < 0.95 * w && y >= 0.25 * h && y < 0.75 * h) red = green = blue = (x + (y >= 0.5 * h ? y : 0)) % 2 ? 250 : 20;
+            if (x < corner && y < corner) red = green = blue = 0;
+            if (x >= w - corner && y >= h - corner) red = green = blue = 255;
+            rgb.insert(rgb.end(), {red, green, blue});
+        }
+    }
+    return rgb;
+}
+
+// The same in grey: a ramp from black at the left to white at the right,
+// with the disc, the ring and the two corners.
+std::vector<int> sampleGrey(int w, int h) {
+    std::vector<int> grey;
+    const std::vector<int> rgb = samplePicture(w, h);
+    const double cx = 0.42 * w, cy = 0.5 * h, r = 0.3 * std::min(w, h);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const size_t at = (static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)) * 3;
+            const bool marked = rgb[at] == rgb[at + 1] && rgb[at + 1] == rgb[at + 2];
+            const double d = std::hypot(x + 0.5 - cx, y + 0.5 - cy);
+            grey.push_back(marked ? rgb[at] : d < r ? 255 - static_cast<int>(120 * d / r) : 255 * x / std::max(1, w - 1));
+        }
+    }
+    return grey;
+}
+
+// One page of images: pictures in grey and in red, green and blue, with 1
+// to 16 bits to a component, shown at their own size, smaller, larger and
+// turned, packed with each filter, cut into strips, written into the
+// content, clipped by text, and with their samples turned round by /Decode.
+void imagesSample(Writer& w) {
+    using pdfwriter::Filter;
+    using pdfwriter::packSamples;
+    using pdfwriter::Picture;
+    w.setInfo("minipdf image sample", "mkpdf");
+    Page& p = w.addPage();
+    auto note = [&](double x, double y, const std::string& first, const std::string& second = "") {
+        p.color(0.45, 0.45, 0.45).font("Helvetica", 7.5).text(x, y, first);
+        if (!second.empty()) p.text(x, y - 9, second);
+        p.color(0, 0, 0);
+    };
+    auto rgbPicture = [&](int width, int height, std::vector<Filter> filters = {}, const std::string& entries = "") {
+        Picture picture;
+        picture.width = width;
+        picture.height = height;
+        picture.samples = packSamples(samplePicture(width, height), width, 3, 8);
+        picture.filters = std::move(filters);
+        picture.entries = entries;
+        return w.addImage(picture);
+    };
+    auto greyPicture = [&](int width, int height, int bits, const std::string& entries = "") {
+        Picture picture;
+        picture.width = width;
+        picture.height = height;
+        picture.colorSpace = "/DeviceGray";
+        picture.bits = bits;
+        picture.samples = packSamples(sampleGrey(width, height), width, 1, bits);
+        picture.entries = entries;
+        return w.addImage(picture);
+    };
+
+    p.font("Helvetica-Bold", 18).text(54, 742, "Images");
+    p.color(0.45, 0.45, 0.45).font("Helvetica", 9).text(54, 727, "Pictures in grey and in red, green and blue. The black corner is the top-left of each, the white one the bottom-right.");
+    p.color(0, 0, 0);
+
+    // At its own size, smaller than it is, and larger.
+    p.image(rgbPicture(216, 144), 54, 560, 216, 144);
+    note(54, 548, "216 by 144 pixels in 216 by 144 points:", "a pixel to the point");
+    p.image(rgbPicture(648, 432), 290, 596, 162, 108);
+    note(290, 584, "648 by 432 pixels in 162 by 108 points:", "four pixels to the point, shown smaller");
+    p.image(rgbPicture(12, 8), 472, 624, 86, 57.3);
+    note(472, 612, "12 by 8 pixels, shown", "larger: its pixels are seen");
+
+    // Grey, with each number of bits to a sample.
+    const int bits[] = {1, 2, 4, 8, 16};
+    for (int i = 0; i < 5; ++i) {
+        const double x = 54 + 102 * i;
+        p.image(greyPicture(96, 64, bits[i]), x, 452, 96, 64);
+        note(x, 440, "grey, " + std::to_string(bits[i]) + (bits[i] == 1 ? " bit" : " bits") + " to a pixel");
+    }
+
+    // /Decode turns the samples round; a picture turned by its matrix; one
+    // cut into strips, which have to meet without a line between them.
+    p.image(greyPicture(96, 64, 8, "/Decode [1 0]"), 54, 340, 96, 64);
+    note(54, 328, "grey with /Decode [1 0]:", "black and white change places");
+    p.image(rgbPicture(96, 64, {}, "/Decode [0 1 1 0 0 1]"), 170, 340, 96, 64);
+    note(170, 328, "/Decode [0 1 1 0 0 1]:", "the green turned round");
+    const std::string turned = rgbPicture(96, 64);
+    const double angle = 20 * 3.14159265358979323846 / 180;
+    p.raw("q " + path({96 * std::cos(angle), 96 * std::sin(angle), -64 * std::sin(angle), 64 * std::cos(angle), 312, 338}, "cm") + "/" +
+          turned + " Do Q");
+    note(290, 328, "turned by 20 degrees");
+    {
+        // Five strips of one picture, each an image of its own, put one
+        // under the other where they belong.
+        const int width = 96, height = 65, strips = 5;
+        const std::vector<int> whole = samplePicture(width, height);
+        for (int s = 0; s < strips; ++s) {
+            const int rows = height / strips;
+            Picture strip;
+            strip.width = width;
+            strip.height = rows;
+            strip.samples = packSamples(std::vector<int>(whole.begin() + s * rows * width * 3, whole.begin() + (s + 1) * rows * width * 3), width, 3, 8);
+            p.image(w.addImage(strip), 420, 340 + 64.0 - 64.0 * (s + 1) / strips, 96, 64.0 / strips);
+        }
+        note(420, 328, "one picture in five strips:", "no line between them");
+    }
+
+    // Packed with each filter, and one written into the content.
+    Filter png(Filter::Kind::Flate);
+    png.predictor = 15;
+    png.colors = 3;
+    png.columns = 96;
+    Filter tiff(Filter::Kind::Lzw);
+    tiff.predictor = 2;
+    tiff.colors = 3;
+    tiff.columns = 96;
+    const struct {
+        const char* label;
+        std::vector<Filter> filters;
+    } packed[] = {{"Flate with a PNG predictor", {png}},
+                  {"LZW with a TIFF predictor", {tiff}},
+                  {"run-length", {Filter::Kind::RunLength}},
+                  {"ASCII85 around Flate", {Filter::Kind::Ascii85, Filter::Kind::Flate}}};
+    for (int i = 0; i < 4; ++i) {
+        p.image(rgbPicture(96, 64, packed[i].filters), 54 + 116 * i, 228, 96, 64);
+        note(54 + 116 * i, 216, packed[i].label);
+    }
+    {
+        // An inline image: a board of eight squares each way, a byte each.
+        std::string board = "q 64 0 0 64 518 228 cm BI /W 8 /H 8 /BPC 8 /CS /G ID ";
+        for (int y = 0; y < 8; ++y) {
+            for (int x = 0; x < 8; ++x) board += static_cast<char>((x + y) % 2 ? 235 : 30 + 20 * y);
+        }
+        p.raw(board + "\nEI Q");
+        note(518, 216, "written into", "the content");
+    }
+
+    // Text as a clip, and text painted over a picture.
+    const std::string bold = p.font("Helvetica-Bold", 60).fontName();
+    p.raw("q BT /" + bold + " 60 Tf 7 Tr 54 120 Td (PICTURE) Tj ET " + path({300, 0, 0, 70, 50, 110}, "cm") + "/" + turned + " Do Q");
+    note(54, 100, "a picture clipped by text");
+    p.image(turned, 380, 116, 96, 64);
+    p.color(1, 1, 1).font("Helvetica-Bold", 14).text(392, 142, "text over it");
+    p.color(0, 0, 0);
+    note(380, 100, "text painted after a picture", "lies on it");
+}
+
 // The object that holds a page's content, in a file from the writer.
 int contentObject(const std::string& pdf, int pageIndex) {
     auto doc = minipdf::pdf::Document::fromBytes(pdf);
@@ -2543,6 +2716,8 @@ int main(int argc, char** argv) {
             linesSample(w);
         } else if (kind == "joins" && args.size() == 2) {
             joinsSample(w);
+        } else if (kind == "images" && args.size() == 2) {
+            imagesSample(w);
         } else if (kind == "truetype" && args.size() == 2) {
             trueTypeSample(w);
         } else if (kind == "book" && args.size() == 3) {

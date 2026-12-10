@@ -70,6 +70,7 @@ bool Viewer::open(const std::string& path, std::string* error) {
     inView_ = 1;
     contents_.clear();
     rendered_.clear();
+    images_.clear();
     scrollX_ = 0;
     topSpotScroll_ = -1;
     if (zoom_ == Zoom::Stepped) zoom_ = Zoom::FitWidth;   // steps are from a scale of the document before
@@ -437,7 +438,7 @@ void Viewer::drawPage(int index, double scale, int x, int y, int partW, int part
         }
         return;
     }
-    drawDisplayList(c->list, toDevice, out, glyphs_);
+    drawDisplayList(c->list, toDevice, out, glyphs_, &images_);
 }
 
 // A strip across the bottom of the frame. It is part of the frame and not of

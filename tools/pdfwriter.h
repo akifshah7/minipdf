@@ -124,6 +124,24 @@ struct CompositeFont {
     std::string baseCMap, baseCMapName;
 };
 
+// An image for a page to draw: its samples as PDF stores them, row after
+// row from the top, each row filled up to a whole byte.
+struct Picture {
+    int width = 0, height = 0;
+    std::string colorSpace = "/DeviceRGB";  // the value of /ColorSpace, as written
+    int bits = 8;                           // per component
+    std::string samples;
+    // What the samples are packed with, in the order of /Filter; none
+    // leaves them as they are, or Flate-compressed when the pages' content is.
+    std::vector<Filter> filters;
+    std::string entries;                    // more for its dictionary: /Decode, /SMask, ...
+};
+
+// The samples of a picture from its pixels' components, one number from 0 to
+// 255 for each: rows of `width` pixels of `components` each, packed to
+// `bits` a component.
+std::string packSamples(const std::vector<int>& values, int width, int components, int bits);
+
 class Writer;
 
 // A line of text with its place on the page, set before it is drawn, so that
@@ -165,6 +183,9 @@ public:
     // Draws a line that was set beforehand, in its own font.
     Page& line(const Line& l);
     Page& raw(const std::string& operators);
+    // An image made with Writer::addImage, by its resource name, filling
+    // the box of this size whose bottom-left corner is at (x, y).
+    Page& image(const std::string& resourceName, double x, double y, double width, double height);
     Page& rotate(int degrees);
     Page& cropBox(double x0, double y0, double x1, double y1);
 
@@ -218,6 +239,10 @@ public:
     std::string addStream(const std::string& dictEntries, const std::string& data);
     // A TrueType font program, for /FontFile2.
     std::string addFontFile(const std::string& fontBytes);
+    // An image XObject. Returns the resource name ("Im1") to draw it by,
+    // with Page::image or the operator Do. Its colour space and entries may
+    // name objects from addObject and addStream.
+    std::string addImage(const Picture& picture);
     void setInfo(const std::string& title, const std::string& author);
 
     // Put each page's content length in a separate object.
@@ -263,6 +288,7 @@ private:
         std::string data;
     };
     std::vector<Extra> extras_;
+    std::vector<Picture> pictures_;  // resource Im<n> is index n-1
     std::string title_, author_;
 };
 

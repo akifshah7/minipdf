@@ -3,28 +3,39 @@
 A PDF viewer with its own parser, fonts and drawing, built from scratch. The only library it uses
 is SDL2, for the window.
 
-So far it opens PDF files, plain or compressed (Flate, LZW, ASCII85, ASCIIHex and RunLength
-streams, object streams, cross-reference streams), shows their text at the
-positions the file gives, and scrolls through their pages, which lie one under the other in
-the window. Text is complete for simple fonts: spacing, scaling,
-rise and kerning, the eight render modes, the 14 standard fonts with their real widths, the
-Latin encodings, `/Differences` and `/ToUnicode` maps. Composite fonts, which most files use
-now, are read with `/Identity-H`, `/Identity-V` or a CMap of the file's own: codes of one to
-four bytes, `/W` widths, the text from their `/ToUnicode` maps, and vertical writing.
-Text in a TrueType font that the file embeds is drawn from the font's own outlines,
-anti-aliased; fonts that are not embedded, and embedded fonts of the other kinds, show in the
-built-in font. Filled paths are drawn, by either of PDF's fill rules, and lines along paths
-at any width; dashes, clipping paths, images and the other kinds of font inside files are
-next.
-`FEATURES.md` lists what works, what is
-known to be wrong and what is planned; `CHANGELOG.md` has the history; `DESIGN.md` explains how
-it is built.
+This is version 1.0.0. It opens PDF files, plain or compressed (Flate, LZW, ASCII85, ASCIIHex
+and RunLength streams, object streams, cross-reference streams), files that are locked but
+open without a password, and files that arrive damaged. It shows their text at the positions
+the file gives, their filled shapes and the lines along their paths, and scrolls and zooms
+through their pages, which lie one under the other in the window. Text is complete for simple
+fonts: spacing, scaling, rise and kerning, the eight render modes, the 14 standard fonts with
+their real widths, the Latin encodings, `/Differences` and `/ToUnicode` maps. Composite fonts,
+which most files use now, are read with `/Identity-H`, `/Identity-V` or a CMap of the file's
+own: codes of one to four bytes, `/W` widths, the text from their `/ToUnicode` maps, and
+vertical writing. Text in a TrueType font that the file embeds is drawn from the font's own
+outlines, anti-aliased; fonts that are not embedded, and embedded fonts of the other kinds,
+show in the built-in font. Filled paths are drawn, by either of PDF's fill rules, and lines
+along paths at any width, with PDF's three kinds of corner. Pictures in grey and in red,
+green and blue are drawn, whatever of the filters above they are packed with.
+
+From the command line, with or without a window, it prints a file's text in the order it is
+read in, searches it, saves pages as pictures, takes pages out into a PDF file of their own
+and highlights text in a file so that other viewers show it ([Script mode](#script-mode)).
+
+It does not draw JPEG pictures yet, which most photographs in PDF files are, among other
+things: [What it does not do yet](#what-it-does-not-do-yet) is the short list, and `FEATURES.md` the
+full one of what works, what is known to be wrong and what is planned. `CHANGELOG.md` has
+the history; `DESIGN.md` explains how it is built.
 
 ![Page 1 of the sample file](docs/sample-page1.png)
 
 ## Build
 
+It needs a C++20 compiler (g++ 13 is what it is built with), CMake 3.20 or newer, Ninja,
+pkg-config and SDL2 with its headers; nothing else.
+
     cmake -S . -B build -G Ninja && cmake --build build
+    ./build/minipdf --version      # minipdf 1.0.0
 
 ## Use
 
@@ -49,11 +60,20 @@ packed with:
     ./build/mkpdf --filters a85,flate:png tour scratch/chain.pdf   # also: lzw:tiff, lzw:late
     ./build/minipdf --no-window scratch/chain.pdf -e "dump; text"
 
+A file that is locked against printing or changing, but opens without a password, opens
+like any other: its RC4 encryption (PDF's standard security handler, keys of 40 to 128 bits)
+is undone as it is read, and `info` says how it is locked. A file that needs a password, or
+is encrypted with AES, is refused and says which it is. `mkpdf --lock` writes locked files:
+
+    ./build/mkpdf --lock 128 tour scratch/locked.pdf      # also: --lock 40, --password WORD
+    ./build/minipdf --no-window scratch/locked.pdf -e "info; text"
+
 The window scrolls through the whole document: the pages lie one under the other with a
 small gap between them, and the title names the page that has most of itself in view. A file
 opens fitted to the width: all pages have one scale, the one at which the widest page of the
 document fills the window across, so a wider window gives larger pages, which you scroll
-down through. F fits each page whole into the window instead, and W goes back.
+down through. F fits each page whole into the window instead, and W goes back. When the
+window is resized the pages are fitted again, and the line at its top stays at its top.
 
 ![The window scrolled to where one page ends and the next begins](docs/viewer/scrolling.png)
 
@@ -253,6 +273,40 @@ paths (`W`) are not followed yet: such lines are drawn solid with the default en
 limit, and `dump` counts them under `not drawn`. Ghostscript draws the four pages for
 comparison in `tests/shapes_with_ghostscript.py`.
 
+## Images
+
+Pictures in grey and in red, green and blue are drawn: image XObjects in `DeviceGray` and
+`DeviceRGB` (and in `CalGray`, `CalRGB` and `ICCBased` with one or three components, taken
+as the plain ones), with 1 to 16 bits to a sample and a `/Decode` array, packed with Flate,
+LZW, ASCII85, ASCIIHex or RunLength, and images written into the content (`BI`). A picture
+lies where the page's matrix puts it, at any size and angle. `mkpdf images` writes a page
+of them:
+
+    ./build/mkpdf images scratch/images.pdf
+    ./build/minipdf scratch/images.pdf
+    ./build/minipdf --no-window scratch/images.pdf -e "dump; save scratch/images.png 100"
+
+![The page of images in minipdf at 100 dots per inch](docs/images/images-sample.png)
+
+A picture that is shown smaller than it is has, in each pixel, the mean of the pixels of
+the image under it, so the fine lines of a scan stay where they are; one that is shown
+larger keeps its pixels as they are. A picture that a file cuts into strips shows no line
+where they meet. `dump` lists every image with its place, its size and what it is:
+
+    images         x0        y0        x1        y1  picture
+                54.00    560.00    270.00    704.00  216 x 144 pixels, DeviceRGB, 8 bits a sample
+                54.00    228.00    150.00    292.00  96 x 64 pixels, DeviceRGB, 8 bits a sample, packed with FlateDecode
+
+Nothing of a picture is unpacked until it is drawn, and the viewer keeps no more than 64 MB
+of the pixels it drew last, so its memory stays flat through a file of large pictures. A
+picture whose data is damaged is drawn as far as its rows go and is grey below, and `dump`
+says why.
+
+The pictures that are not drawn yet are left out, and `dump` counts them under `not drawn`
+by what they are, as in `images packed with DCTDecode (JPEG): 2`: those packed as JPEG,
+JPEG 2000 or fax, those with a palette (`Indexed`) or in CMYK, and image masks. Ghostscript
+draws the page for comparison in `tests/images_with_ghostscript.py`.
+
 ## Script mode
 
 A script runs commands against the same viewer and window that the keyboard drives, then exits:
@@ -260,8 +314,14 @@ A script runs commands against the same viewer and window that the keyboard driv
     ./build/minipdf scratch/tour.pdf -e "info; dump; save scratch/page1.png"
     ./build/minipdf --no-window -e "open scratch/tour.pdf; page 2; text; save scratch/page2.png 150"
 
+Commands are separated by semicolons or line ends; a word with spaces in it goes in double
+quotes, and `#` starts a comment that runs to the end of its line. `--script FILE` reads the
+commands from a file, or from standard input when FILE is `-`. The exit status is 0, or 1
+when the file cannot be opened or a command fails, with the reason on standard error, or 2
+when the options are wrong. `page N`, `next`, `prev`, `first` and `last` go to a page.
+
 `info` prints what was read from the file, `dump` what was read from the current page (fonts,
-every text run with its position, every filled shape and line, and what was not drawn), `text` the page's text, `glyphs`
+every text run with its position, every filled shape, line and image, and what was not drawn), `text` the page's text, `glyphs`
 every glyph with its place, advance, font, code and text, `font` and `outlines` what was read
 from a font program the file embeds. `find WORD` looks through the whole document and prints
 every place that has the word, in capitals or small letters: the page, where on it the hit
@@ -336,8 +396,34 @@ highlights. minipdf does not draw annotations yet, so its own window and `save` 
 the highlights it has written; other viewers do. The command fails, and writes nothing, when
 the text is not on those pages, and for a file that is damaged or locked against notes.
 
+`timing` prints how long the file took to open and the current page takes to read and draw,
+`wait MS` keeps the window up for so many milliseconds, and `quit` ends the script.
+
 `--no-window` needs no display. `./build/minipdf --help` lists all
-commands. Without a real screen, run the window under `xvfb-run -a`.
+commands, keys and options. Without a real screen, run the window under `xvfb-run -a`.
+
+## Speed
+
+Opening reads only the cross-reference data and the page tree; everything else is read when
+it is needed. `mkpdf book N` writes long files to time it on:
+
+    ./build/mkpdf book 1000 scratch/book1000.pdf
+    ./build/minipdf --no-window scratch/book1000.pdf -e "timing"
+
+    file: opened in 2.56 ms (1000 pages, 2069 objects)
+    page 1: read content 0.22 ms, draw 776 x 1004 px 16.53 ms, draw again 2.10 ms, glyph cache 430 shapes
+
+These are from the machine it was written on, as are the rest: under `xvfb-run`, the first
+page of that book is in the window about 130 ms after the program starts, nearly all of it
+the window itself, since a file of one page takes 120. `find` goes through the 1000 pages in
+about 0.45 seconds, wherever the word is, because it reads every page each time. Paging down
+through all 1000 pages, the memory of the process levels off after the first hundred and
+grows by less than a megabyte over the rest: pages are drawn and kept in tiles, only those
+in and around the window, and the tiles, the parsed pages and the glyphs kept each have a
+limit. Pictures cost more than text: a page that is one picture of 1700 by 2200 pixels
+comes up in about 80 ms, where a page of the book takes 16, and paging through ten of
+them the process levels off 75 MB higher than for the book, at the 64 MB of pixels that
+are kept and what it takes to unpack one.
 
 ## Damaged files
 
@@ -345,7 +431,12 @@ A file whose cross-reference data is missing, wrong or cut off is opened by read
 for its objects, inside object streams too, and `info` says so. When a file cannot be opened at all the window says why
 instead of not appearing; a page that cannot be shown says why instead of coming up empty, and a
 page whose content is damaged part way is shown as far as it goes and marked. With a script, the reason is printed and the
-exit status is 1. `mkpdf broken KIND OUT.pdf` writes damaged copies of the sample file to try:
+exit status is 1. Other things that go wrong on the way are read past: up to 64 KB of
+something else before the `%PDF` header (a mail header, a server's response headers), stream
+lengths that are wrong, a page tree that loops, and, where nothing in the file is
+compressed, line ends changed by a transfer in text mode. A file that was changed by adding
+to its end and then cut off shows each changed page as it was before the change, and says
+so. `mkpdf broken KIND OUT.pdf` writes damaged copies of the sample file to try:
 
     ./build/mkpdf broken truncated scratch/truncated.pdf   # also: shifted, notrailer, badpage, stub
     ./build/minipdf scratch/truncated.pdf
@@ -358,6 +449,36 @@ exit status is 1. `mkpdf broken KIND OUT.pdf` writes damaged copies of the sampl
 | --- | --- | --- |
 | ![A file that cannot be opened](docs/broken/stub-window.png) | ![A page that cannot be shown](docs/broken/badpage-page2.png) | ![A page whose compressed content is damaged](docs/packed/badflate-page2.png) |
 
+## What it does not do yet
+
+`FEATURES.md` has all of this at length, with what is planned.
+
+- **JPEG pictures are not drawn**, which is what most photographs in PDF files are, and
+  neither are JPEG 2000 and fax pictures, which is what most scans are. Of the rest, only
+  pictures in grey and in red, green and blue are drawn: none with a palette or in CMYK,
+  and no image masks. A picture's own mask is not applied, so a cut-out picture covers
+  what is behind it, and a picture shown larger than it is is not smoothed. What is left
+  out leaves an empty place on the page; `dump` says what it was. Form XObjects are not
+  drawn either.
+- **Only embedded TrueType fonts are drawn as themselves**, and without fitting to the pixel
+  grid. Fonts that are not embedded, and embedded CFF and Type 1 fonts, are drawn in the
+  built-in font: one sans-serif design of 510 characters, at the widths the file gives.
+  Characters it lacks (Cyrillic, Chinese, Japanese, Korean, ZapfDingbats) show as boxes,
+  though their text is still read. Text in Type 3 fonts, and in fonts that name one of the
+  predefined CMaps for Chinese, Japanese and Korean, is left out.
+- **Clipping paths are not applied; dashes, round and square line ends and the miter limit
+  are not followed.** Patterns, shadings and transparency are not drawn, colours are grey,
+  RGB and CMYK by PDF's plain rules, and the extended graphics state is not read.
+- **Files that need a password, or are encrypted with AES, do not open.**
+- **Search is the `find` command of a script.** The window has no search, no text selection
+  or copying, and shows no links, bookmarks or annotations, the highlights that
+  `highlight` writes included.
+- **Zoom is by the keyboard, in steps**, and scrolling by wheel and keys: no zooming with
+  Ctrl and the wheel, no scroll bar, no dragging.
+- **It has hardly been tried on PDF files from elsewhere.** There are none on the machine it
+  was written on, so it has been tested on files from `mkpdf` and a few from Ghostscript and
+  ImageMagick, with Ghostscript reading the same files to compare.
+
 ## Tests
 
     cd build && ctest
@@ -366,4 +487,7 @@ exit status is 1. `mkpdf broken KIND OUT.pdf` writes damaged copies of the sampl
 errors, build with sanitizers into `build/asan`:
 
     cmake -S . -B build/asan -G Ninja -DMINIPDF_SANITIZE=ON && cmake --build build/asan
-    ./build/asan/minipdf_tests
+    ./build/asan/minipdf_tests image
+
+Give it a name there: the whole run, about two minutes as built normally, was stopped
+after ten under the sanitizers.

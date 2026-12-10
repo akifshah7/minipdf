@@ -8,6 +8,7 @@
 #include "pdf/document.h"
 #include "pdf/error.h"
 #include "pdf/lexer.h"
+#include "pdf/parser.h"
 
 namespace minipdf::pdf {
 
@@ -90,7 +91,7 @@ public:
                 continue;
             }
             ++out_.operators;
-            if (t.text == "BI") skipInlineImage(lexer);
+            if (t.text == "BI") inlineImage(lexer);
             else execute(t.text);
             operands_.clear();
         }
@@ -364,7 +365,7 @@ private:
                 ++out_.notDrawn["shadings"];
                 break;
             case op("Do"):
-                countXObject();
+                drawXObject();
                 break;
 
             // Marked content and the like: nothing to do.
@@ -731,40 +732,106 @@ private:
         tm_.f += ty * tm_.d;
     }
 
-    void countXObject() {
+    // Do: an image is put where the matrix of the moment says. Forms are
+    // not read yet.
+    void drawXObject() {
         if (operands_.empty() || operands_.back().type != Tok::Name) return;
         Object xobjects = doc_.get(resources_.asDict(), "XObject");
-        Object target = doc_.get(xobjects.asDict(), Lexer::nameOf(operands_.back()));
+        const Object& named = xobjects.asDict().get(Lexer::nameOf(operands_.back()));
+        Object target = doc_.resolve(named);
         const Object subtype = doc_.get(target.asDict(), "Subtype");
-        if (subtype.isName("Image")) ++out_.notDrawn["images"];
+        if (subtype.isName("Image")) placeImage(doc_.image(named.isRef() ? named : target));
         else if (subtype.isName("Form")) ++out_.notDrawn["form XObjects (their text and shapes are left out)"];
         else ++out_.notDrawn["other XObjects"];
     }
 
-    // BI <entries> ID <raw bytes> EI. The raw bytes are not PDF syntax, so the
-    // lexer must not see them.
-    void skipInlineImage(Lexer& lexer) {
-        ++out_.notDrawn["inline images"];
-        for (;;) {
-            Token t = lexer.next();
-            if (t.type == Tok::Eof) return;
-            if (t.isKeyword("ID")) break;
+    // An image becomes an item of the page, or is counted with the others
+    // of its kind that are not drawn yet.
+    void placeImage(std::shared_ptr<const Image> image) {
+        if (!image->notDrawn.empty()) {
+            ++out_.notDrawn["images " + image->notDrawn];
+            return;
         }
-        const uint8_t* data = lexer.data();
-        const size_t size = lexer.size();
-        size_t p = lexer.pos();
-        if (p < size && isSpace(data[p])) ++p;
-        // The data ends at an "EI" that stands alone.
-        for (; p + 1 < size; ++p) {
-            if (data[p] != 'E' || data[p + 1] != 'I') continue;
-            const bool before = isSpace(data[p - 1]);
-            const bool after = p + 2 >= size || isSpace(data[p + 2]);
-            if (before && after) {
-                lexer.seek(p + 2);
+        const Matrix& m = s_.ctm;
+        for (double v : {m.a, m.b, m.c, m.d, m.e, m.f}) {
+            if (!(std::fabs(v) < kMaxPathCoordinate)) {
+                warn("an image is placed by numbers that are too large or are no numbers; skipped");
                 return;
             }
         }
-        lexer.seek(size);
+        if (image->masked) ++out_.notDrawn["masks of images (the images are drawn whole)"];
+        PlacedImage placed;
+        placed.image = std::move(image);
+        placed.matrix = m;
+        placed.clip = s_.clip;
+        out_.list.order.push_back({DisplayList::Item::Image, static_cast<uint32_t>(out_.list.images.size())});
+        out_.list.images.push_back(std::move(placed));
+    }
+
+    // BI <entries> ID <data> EI: an image written into the content. The
+    // data is not PDF syntax, so the lexer must not see it.
+    void inlineImage(Lexer& lexer) {
+        Dict entries;
+        size_t dataStart = lexer.size();
+        try {
+            Parser parser(lexer);
+            for (int count = 0;; ++count) {
+                const Token t = parser.take();
+                if (t.type == Tok::Eof) break;
+                if (t.isKeyword("ID")) {
+                    dataStart = t.end;
+                    break;
+                }
+                if (t.type != Tok::Name || count > 1000) continue;
+                entries.set(Lexer::nameOf(t), parser.parseObject());
+            }
+        } catch (const PdfError&) {
+            // Entries nested too deeply to be those of an image: the search
+            // for the end below starts where the lexer got to.
+            dataStart = std::min(lexer.pos(), lexer.size());
+        }
+        const uint8_t* data = lexer.data();
+        const size_t size = lexer.size();
+        size_t p = std::min(dataStart, size);
+        if (p < size && isSpace(data[p])) ++p;
+        const size_t begin = p;
+
+        // Data that is not packed has the length its size gives it, which
+        // is the one sure way to its end: the bytes of a picture can say EI
+        // anywhere. Otherwise the data ends at an "EI" that stands alone.
+        std::shared_ptr<const Image> image = loadInlineImage(doc_, entries, resources_, std::string());
+        size_t end = size, after = size;
+        bool found = false;
+        if (image->notDrawn.empty() && image->steps.empty()) {
+            const size_t length = imageDataBytes(image->width, image->height, image->components, image->bits);
+            size_t q = begin + std::min(length, size - begin);
+            const size_t dataEnd = q;
+            while (q < size && isSpace(data[q])) ++q;
+            if (dataEnd - begin == length && q + 1 < size && data[q] == 'E' && data[q + 1] == 'I' &&
+                (q + 2 >= size || isSpace(data[q + 2]) || isDelimiter(data[q + 2]))) {
+                end = dataEnd;
+                after = q + 2;
+                found = true;
+            }
+        }
+        for (p = begin; !found && p + 1 < size; ++p) {
+            if (data[p] != 'E' || data[p + 1] != 'I') continue;
+            const bool before = p > begin ? isSpace(data[p - 1]) : true;
+            const bool behind = p + 2 >= size || isSpace(data[p + 2]);
+            if (before && behind) {
+                end = p > begin ? p - 1 : p;
+                after = p + 2;
+                found = true;
+            }
+        }
+        lexer.seek(after);
+        if (!image->notDrawn.empty()) {
+            placeImage(image);
+            return;
+        }
+        std::shared_ptr<Image> filled = std::make_shared<Image>(*image);
+        filled->inlineData.assign(reinterpret_cast<const char*>(data) + begin, end - begin);
+        placeImage(filled);
     }
 
     Document& doc_;

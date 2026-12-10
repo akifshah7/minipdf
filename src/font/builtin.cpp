@@ -448,7 +448,19 @@ public:
         }
         for (auto& entry : composed) glyphs_.push_back(std::move(entry));
         std::sort(glyphs_.begin(), glyphs_.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+
+        // Which characters `find` finds, to be asked of every glyph a page
+        // places: only those with a shape of their own or a look-alike can.
+        auto note = [&](char32_t code) {
+            if (!find(code)) return;
+            if (has_.size() <= code) has_.resize(code + 1, false);
+            has_[code] = true;
+        };
+        for (const auto& entry : glyphs_) note(entry.first);
+        for (const auto& alias : kLookAlikes) note(alias.from);
     }
+
+    bool has(char32_t code) const { return code < has_.size() && has_[code]; }
 
     // Every character that has a shape, look-alikes included, in order.
     std::vector<char32_t> characters() const {
@@ -476,6 +488,7 @@ public:
 
 private:
     std::vector<std::pair<char32_t, Glyph>> glyphs_;
+    std::vector<bool> has_;   // by character
 };
 
 const GlyphTable& table() {
@@ -497,7 +510,7 @@ double penRadius(Style style) {
 
 }  // namespace
 
-bool builtinHasGlyph(char32_t unicode) { return table().find(unicode) != nullptr; }
+bool builtinHasGlyph(char32_t unicode) { return table().has(unicode); }
 
 std::vector<char32_t> builtinCharacters() { return table().characters(); }
 

@@ -523,6 +523,11 @@ Page& Page::raw(const std::string& operators) {
     return *this;
 }
 
+Page& Page::image(const std::string& resourceName, double x, double y, double width, double height) {
+    content_ += "q " + num(width) + " 0 0 " + num(height) + " " + num(x) + " " + num(y) + " cm /" + resourceName + " Do Q\n";
+    return *this;
+}
+
 Page& Page::rotate(int degrees) {
     rotate_ = degrees;
     return *this;
@@ -600,6 +605,40 @@ std::string Writer::addStream(const std::string& dictEntries, const std::string&
     return placeholder(extras_.size() - 1);
 }
 
+std::string Writer::addImage(const Picture& picture) {
+    pictures_.push_back(picture);
+    return "Im" + std::to_string(pictures_.size());
+}
+
+std::string packSamples(const std::vector<int>& values, int width, int components, int bits) {
+    std::string out;
+    const size_t perRow = static_cast<size_t>(width) * static_cast<size_t>(components);
+    for (size_t at = 0; at + perRow <= values.size(); at += perRow) {
+        unsigned held = 0;
+        int heldBits = 0;
+        for (size_t i = 0; i < perRow; ++i) {
+            const int value = std::clamp(values[at + i], 0, 255);
+            if (bits == 16) {
+                // The byte twice: 0 stays 0 and 255 becomes 65535.
+                out += static_cast<char>(value);
+                out += static_cast<char>(value);
+                continue;
+            }
+            // The nearest of the levels that so many bits have.
+            const int levels = (1 << bits) - 1;
+            held = (held << bits) | static_cast<unsigned>((value * levels + 127) / 255);
+            heldBits += bits;
+            if (heldBits == 8) {
+                out += static_cast<char>(held);
+                held = 0;
+                heldBits = 0;
+            }
+        }
+        if (heldBits > 0) out += static_cast<char>(held << (8 - heldBits));
+    }
+    return out;
+}
+
 std::string Writer::addFontFile(const std::string& fontBytes) {
     return addStream("/Length1 " + std::to_string(fontBytes.size()), fontBytes);
 }
@@ -669,7 +708,19 @@ std::string Writer::build() const {
         const int font = pdf.add("<< /Type /Font " + entries + " >>");
         fontEntries += "/F" + std::to_string(i + 1) + " " + std::to_string(font) + " 0 R ";
     }
-    const std::string resources = "<< /Font << " + fontEntries + ">> >>";
+    std::string imageEntries;
+    for (size_t i = 0; i < pictures_.size(); ++i) {
+        const Picture& picture = pictures_[i];
+        const std::string entries = "/Type /XObject /Subtype /Image /Width " + std::to_string(picture.width) + " /Height " +
+                                    std::to_string(picture.height) + " /ColorSpace " + withReferences(picture.colorSpace) +
+                                    " /BitsPerComponent " + std::to_string(picture.bits) +
+                                    (picture.entries.empty() ? "" : " " + withReferences(picture.entries));
+        const int image = picture.filters.empty() ? pdf.addStream(entries, picture.samples, flate)
+                                                  : pdf.addStream(entries, picture.samples, picture.filters);
+        imageEntries += "/Im" + std::to_string(i + 1) + " " + std::to_string(image) + " 0 R ";
+    }
+    const std::string resources =
+        "<< /Font << " + fontEntries + ">>" + (imageEntries.empty() ? "" : " /XObject << " + imageEntries + ">>") + " >>";
 
     // The page tree: flat, or with intermediate nodes that carry the
     // attributes their pages inherit.

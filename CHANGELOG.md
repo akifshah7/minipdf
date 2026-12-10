@@ -3,10 +3,10 @@
 What changed, newest first. `FEATURES.md` has the full list of what works, what is known to be
 wrong, and what is planned.
 
-## Unreleased
+## 1.0.0 - 2026-12-10
 
-The first working state, as of 2026-12-09: the viewer opens PDF files, plain, compressed or
-damaged, shows their text, their filled shapes and their lines, and scrolls through their
+The first release, and the first working state. As of 2026-12-09 the viewer opens PDF
+files, plain, compressed or damaged, shows their text, their filled shapes and their lines, and scrolls through their
 pages. Text in a
 TrueType font that the file embeds is drawn from that font's own outlines, anti-aliased; all
 other text is in a built-in font. The shapes are the newest of it, all from 2026-12-09:
@@ -107,7 +107,50 @@ double quotes only; and a large PNG is compressed whole in memory. There are 21 
 unit tests, 322 in all, and thirteen more end-to-end runs, 160 in all; every one of
 them passed at the end of the day, and the unit tests under the sanitizer build as well.
 
-Nothing has been released, and the only PDF files from elsewhere it has been tried on
+The last session of 2026-12-10 began by measuring, on the book of 1000 pages that
+`mkpdf book 1000` writes. Its first page is in the window about 130 ms after the program
+starts, under `xvfb-run`; a file of one page takes 120, so nearly all of that is the
+window coming up, and nothing was changed for it (the times are in `README.md` under
+speed, and the window's own share has a line in the plan in `FEATURES.md`).
+
+Then `find` was timed on that book, for a word on page 997
+only: 0.8 seconds, the same wherever the word is, since every page is read. Over half of
+that was not work on the text, and is gone: it now takes 0.45 seconds (the entry on
+`find` at the end of Changed, and the entry on search under Known problems). What is
+left is one thread reading every page for every search, which has a line in the plan in
+`FEATURES.md`. There is one more unit test, 323 in all.
+
+The window was then paged down through all 1000 pages with the memory of the process
+watched: it levels off after the first hundred pages, at about 163 MB, and grows by
+less than a megabyte over the rest, so no further limit was put on it.
+
+Last on 2026-12-10 it was called 1.0.0, which is what `--version` and the top of
+`--help` now say, and the help and `README.md` were gone through against what the program
+does (the last two entries under Changed). Nothing else in what the program does
+changed for it. There are two more end-to-end runs, 162 in all.
+
+After that, still on 2026-12-10 and before anything was released, images: pictures in
+grey and in red, green and blue are drawn (the entry Images under **Viewer**, `mkpdf
+images` under **Test tools**, the entries on `dump`, on stream data and on the help under
+Changed, and the entries on images under Known problems). A 1.0 that showed no picture
+of a manual was not much use for manuals. What it leaves out is most of what real files
+have, and is said in `FEATURES.md` first among the limits: JPEG pictures, which
+photographs are, pictures with a palette, and masks. There are 15 more unit tests, 338
+in all, and six more end-to-end runs, 168 in all.
+
+At the end of that session everything was run once more: the 338 unit tests and all 169
+runs under `ctest`, of which the unit tests are one, passed, the comparisons with
+Ghostscript among them. Under the sanitizer build the tests of images, content, filters,
+drawing, the viewer, documents and locked files passed, and the page of `mkpdf images`
+was read and drawn, plain and locked, with nothing reported. Three things found on the
+way are left as they are, with a line each in the plan in `FEATURES.md` and the last two
+in the entry on the tests under Known problems: most of the time to the first page is
+the window coming up; the whole of the unit tests was stopped under the sanitizer build
+after ten minutes without an end; and a window opened under that build ends with a leak
+reported inside a system library, and so with status 1. No picture of a real manual has
+been drawn yet.
+
+This is the first release, and the only PDF files from elsewhere it has been tried on
 here are two small ones from ImageMagick and a few pages from Ghostscript, some of them
 locked. Locked datasheets from elsewhere are reported to open with it; they are not on
 this machine.
@@ -255,6 +298,19 @@ this machine.
   `b`, `B*` and `b*` draw the line over their fill. `dump` lists each line with its width
   on the page; lines for which the file asks for dashes, other ends or another limit for
   pointed corners are drawn plain and counted under `not drawn`.
+- Images: pictures in grey and in red, green and blue are drawn, where a page with a
+  picture used to show the room for it. Image XObjects in `DeviceGray` and `DeviceRGB`
+  (and in `CalGray`, `CalRGB` and `ICCBased` of one or three components, without their
+  profiles), with 1 to 16 bits to a sample and a `/Decode` array, packed with any of the
+  filters that are read, also in a locked file; and inline images. A picture lies where
+  its matrix puts it, at any size and angle, in paint order with text and shapes, and is
+  clipped by text. Shown smaller than it is, each pixel is the mean of the image's pixels
+  under it; shown larger, the pixels stay sharp; cut into strips, it shows no line
+  between them. Nothing of a picture is unpacked until it is drawn, and the viewer keeps
+  64 MB of the pixels drawn last, so memory stays flat through a file of large pictures.
+  Damaged data gives the rows before the damage and grey for the rest. `dump` has a line
+  `images` and lists each with its place, size, colour space, bits and filters, and
+  counts the images that are not drawn by what they are.
 - Line joins: `j` sets the corners of a line to pointed up to ten line widths and cut off
   beyond (0, a miter join, the default), round (1) or cut off straight across (2, a bevel
   join). `dump` says of a line when its corners are round or cut off.
@@ -355,6 +411,15 @@ this machine.
   `tests/test_lines.cpp` check the paths and the drawing against areas worked out by hand
   and, for lines, against how far a pen of their width reaches and what each kind of
   corner covers.
+- `mkpdf images` writes a page of pictures in grey and in colour: 1 to 16 bits to a
+  sample, at their size, smaller, larger and turned, packed with each filter, cut into
+  strips, written into the content, clipped by text and turned round by `/Decode`.
+  `pdfwriter` writes image XObjects (`Picture`, `Writer::addImage`, `Page::image`,
+  `packSamples`). `tests/images_with_ghostscript.py` compares the page with Ghostscript's
+  picture of it at 100 and 172 dots per inch, image by image: pixel by pixel where an
+  image is shown at its size or larger (half a level of 255 apart on average, three
+  pixels in a thousand by more than a tenth), and by its mean where it is shown smaller.
+  `tests/test_images.cpp` has the samples as numbers and the drawing as pixels.
 - `mkpdf columns` writes ten pages of an article set in columns: one page drawn in five
   orders, whose text has to be the same in each, the same set ragged, in three columns
   and with a last column of three lines, and twice with a figure across both columns
@@ -386,7 +451,7 @@ this machine.
   sample files with highlights: nothing to repair, the same text, every pixel inside a
   highlight the page with the colour multiplied into it, and every pixel outside
   unchanged.
-- 322 unit tests and 160 end-to-end runs under `ctest`, among them 80,000 randomly damaged
+- 338 unit tests and 168 end-to-end runs under `ctest`, among them 80,000 randomly damaged
   files and 6,000 randomly damaged fonts that must neither crash nor hang; a sanitizer build
   (`-DMINIPDF_SANITIZE=ON`). The tests
   compare the Flate code with zlib where zlib is installed. That is the only use of zlib, and
@@ -576,6 +641,40 @@ this machine.
   edges than painted once. Shapes that share no pixel are painted as before, and the
   sample pages have not changed in any pixel. A filled shape that reaches no pixel of a
   tile is now passed over before its path is made into polygons.
+- `find`, and `text` over many pages, take a little over half the time they took: 0.45
+  seconds where it was 0.8 for the 1000 pages of `mkpdf book 1000`, and 1.3 where it was
+  2.5 for 3000. Putting a page's text together kept each glyph as an item with a string
+  of its own, in a list that grew as it was filled, and that memory was handed back to
+  the system and fetched again for every page; an item is now plain data in a list of
+  the right size (`pdf/text`). Reading a page asked the built-in font about every glyph
+  by a search, which is now a look into a table (`font::builtinHasGlyph`), so a page of
+  the book is read in two thirds of the time. What is printed has not changed by a byte
+  for any sample file.
+- The version is 1.0.0, where `--version` said 0.1. It is set in one place, the
+  `project()` line of `CMakeLists.txt`, and `--version` and the first line of `--help`
+  say it; `ctest` checks both.
+- `dump` has a line `images` after `shapes` on every page (`images     none` where there
+  are none) and a table of the images drawn. Under `not drawn`, `images` and `inline
+  images` are gone: an image that is not drawn is counted by what it is, as in `images
+  packed with DCTDecode (JPEG): 2`.
+- The filters of a stream are undone by `undoFilters` in `pdf/filters`, from a list of
+  them with their settings (`FilterStep`, `Document::filterSteps`), so that an image can
+  unpack its data when it is drawn, without its document. `Document::streamData` runs
+  the same code and gives what it gave; a stream whose `/Filter` is an empty list is
+  now handed out as one with no filter, where in a locked file what was handed out was
+  no longer there.
+  `drawDisplayList` takes an `ImageCache` for the pixels of images, and the display
+  list has a third kind of item.
+- `--help` no longer says that images are not shown: it says which are and which are not.
+- `--help` says what it left out: what the program does and what kinds of file it opens,
+  what it does not show yet, `-e`, `--script` and `-h` among the options, the exit
+  statuses, how a script is written (double quotes, `#` for a comment), the limits of
+  `resize`, `save` and `wait`, what `info`, `dump` and `find` print, and which commands
+  fail on a page that cannot be shown. `README.md` names the version and what it takes
+  to build, and has locked files, the rest of the script mode (`--script`, `timing`,
+  comments, exit statuses), what else is got over in a damaged file, a section on speed
+  with the times measured for a book of 1000 pages, and a list of what the program does
+  not do yet.
 
 ### Known problems
 
@@ -656,8 +755,9 @@ this machine.
   columns, then the line, then below it, where it should be read down each column.
 - The reading order has only been tried on pages from the project's own writer, set like
   articles: no article from a publisher or from TeX is on the machine.
-- None of the filters that only images use (DCT, CCITT, JBIG2, JPX); these are refused with
-  a message naming the cause. Of encrypted files only those with RC4 and an empty user
+- None of the filters that only images use (DCT, CCITT, JBIG2, JPX), so JPEG pictures,
+  which most photographs in files are, and most scans are left out; `dump` counts them
+  by their filter. Of encrypted files only those with RC4 and an empty user
   password open: one that needs a user password is refused, since there is nowhere to type
   it, and so is one encrypted with AES, as programs write since PDF 1.6. The permissions
   of a locked file are not looked at. A locked file that has lost its end cannot be read.
@@ -673,15 +773,19 @@ this machine.
   and #00305F in Ghostscript as it comes.
 - The tests have to run one after another: the comparisons of text with Ghostscript write
   the same file, and under `ctest -j8` two to four of them fail. The unit tests take about
-  two minutes, 70 seconds of them in one test of filled curves.
+  two minutes, 70 seconds of them in one test of filled curves. Under the sanitizer build
+  they take many times as long: the whole run was stopped after ten minutes without an
+  end, so the tests are run there by name, a group at a time. A window opened under that
+  build ends with status 1 whatever it did: LeakSanitizer reports 1032 bytes that libdbus
+  keeps, which SDL calls as it starts.
 - Search is the `find` command of the script mode and nothing else: the window has no way
   to type a word, no highlights and no next hit. It takes capitals and small letters as
   the same but not accented and plain ones, finds the word inside longer words with no
   way to ask for whole words, takes a hyphen at the end of a line for a division and for
   part of the word alike (`wellknown` finds `well-` and `known`), does not find a word
   divided between two pages,
-  and reads every page of the document for every search (about two and a half seconds for
-  3000 pages).
+  and reads every page of the document for every search (about 1.3 seconds for 3000
+  pages, wherever the word is).
 - PNG files are packed with rows as they are, which suits text and flat colour and would
   suit a page of photographs badly, and a picture is compressed whole in memory: a very
   large one (the limit is 200 million pixels) takes a quarter of a minute and a few
@@ -708,7 +812,17 @@ this machine.
   written anew from their values, numbers with 14 significant digits at most. A page
   can be in the list once, and it has only been tried on the project's own files, with
   Ghostscript and minipdf reading the result.
-- Images, form XObjects and text in Type 3 fonts are not drawn. Embedded CFF and
+- Of images only those in grey and in red, green and blue are drawn: none with a
+  palette (`Indexed`), in CMYK or the other colour spaces, and no image masks. The masks
+  of images (`/SMask`, `/Mask`) are not applied, so a picture that is cut out covers what
+  is behind it, and colour profiles are not read. A picture shown larger than it is is
+  not smoothed, also where the file asks for it, and the edge of a turned picture is
+  stepped. A page that is one large picture takes about 80 ms to come up, and a picture
+  of more than 64 MB of pixels is unpacked again for every tile. A damaged picture is
+  grey where its rows are missing and says why only in `dump`. A packed inline image
+  ends at the first `EI` that stands alone. Images have been compared with Ghostscript
+  on the project's own page only.
+- Form XObjects and text in Type 3 fonts are not drawn. Embedded CFF and
   Type 1 fonts are not read, and their text shows in the built-in font.
 - Zoom is by the keyboard only, in fixed steps, about the middle of the window: no Ctrl
   and wheel about the mouse, no actual size, and nothing in the window says what the zoom

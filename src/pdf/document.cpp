@@ -12,6 +12,7 @@
 #include "pdf/error.h"
 #include "pdf/filters.h"
 #include "pdf/font.h"
+#include "pdf/image.h"
 #include "pdf/lexer.h"
 #include "pdf/parser.h"
 #include "pdf/repair.h"
@@ -23,7 +24,6 @@ namespace {
 const int kMaxObjects = 1 << 23;  // the largest object number PDF allows
 const int kMaxPages = 2000000;
 const size_t kMaxWarnings = 100;
-const size_t kMaxUnpacked = size_t(1) << 28;          // bytes one stream may unpack to
 const size_t kMaxObjectStreamBytes = size_t(24) << 20;  // unpacked object streams kept
 const size_t kMaxObjectStreams = 64;
 // How far into a file its header is looked for. PDF wants it at the start and
@@ -967,8 +967,6 @@ void Document::addPage(const Object& nodeRef, const Object& node, const Inherite
 
 namespace {
 
-enum class FilterKind { Unknown, Flate, Lzw, Ascii85, AsciiHex, RunLength };
-
 // A filter by its name or the short form of it.
 FilterKind filterKind(const Object& name) {
     if (name.isName("FlateDecode") || name.isName("Fl")) return FilterKind::Flate;
@@ -1010,21 +1008,36 @@ std::string_view Document::streamData(const Object& object, std::string& storage
     std::string plain;
     std::string_view data = storedData(object, plain);
 
-    // /Filter is one name or a list of them, undone in order; /DecodeParms
-    // has the settings for each.
-    const Object filter = get(stream->dict, "Filter");
-    if (filter.isNull()) {
+    const std::vector<FilterStep> steps = filterSteps(object);
+    if (steps.empty()) {
         if (stream->key.empty()) return data;
         storage = std::move(plain);
         return storage;
     }
+    // What is wrong with the data, from the first filter that met a problem.
+    std::string found;
+    data = undoFilters(data, steps, storage, found);
+    if (!found.empty()) {
+        if (!problem) throw PdfError(found);
+        *problem = found;
+    }
+    return data;
+}
+
+std::vector<FilterStep> Document::filterSteps(const Object& object) {
+    const Stream* stream = object.asStream();
+    if (!stream) return {};
     Object params = get(stream->dict, "DecodeParms");
     if (params.isNull()) params = get(stream->dict, "DP");
+    return filterSteps(get(stream->dict, "Filter"), params);
+}
+
+std::vector<FilterStep> Document::filterSteps(const Object& filter, const Object& params) {
+    // /Filter is one name or a list of them, undone in order; /DecodeParms
+    // has the settings for each.
+    std::vector<FilterStep> steps;
+    if (filter.isNull()) return steps;
     const size_t count = filter.isArray() ? filter.asArray().size() : 1;
-    // What is wrong with the data, from the first filter that met a problem.
-    // The filters after it are still run on what came out, and what they
-    // make of the cut-off end is not a second problem.
-    std::string found;
     for (size_t i = 0; i < count; ++i) {
         const Object name = filter.isArray() ? resolve(filter.asArray()[i]) : filter;
         Object settings;
@@ -1032,63 +1045,17 @@ std::string_view Document::streamData(const Object& object, std::string& storage
         else if (i == 0) settings = params;
         const Dict& dict = settings.asDict();
 
-        std::string unpacked;
-        const FilterKind kind = filterKind(name);
-        if (kind == FilterKind::Unknown) {
-            throw NotSupported("the data is packed with " + (name.isName() ? name.asName() : std::string("an unnamed filter")) +
-                               ", which minipdf cannot read yet");
-        }
-        if (kind == FilterKind::Flate) {
-            const InflateResult result =
-                inflateZlib(reinterpret_cast<const uint8_t*>(data.data()), data.size(), unpacked, kMaxUnpacked);
-            if (!result.complete) {
-                if (found.empty()) {
-                    found = "its compressed data is damaged " + std::to_string(result.consumed) + " bytes in (" + result.error + ")";
-                }
-            } else if (result.checksumPresent && !result.checksumOk && found.empty()) {
-                found = "its compressed data does not match its checksum";
-            }
-        } else {
-            DecodeResult result;
-            const char* what = "";
-            if (kind == FilterKind::Lzw) {
-                what = "LZW";
-                result = decodeLzw(data, get(dict, "EarlyChange").asInt(1) != 0, unpacked, kMaxUnpacked);
-            } else if (kind == FilterKind::Ascii85) {
-                what = "ASCII85";
-                result = decodeAscii85(data, unpacked, kMaxUnpacked);
-            } else if (kind == FilterKind::AsciiHex) {
-                what = "ASCIIHex";
-                result = decodeAsciiHex(data, unpacked, kMaxUnpacked);
-            } else {
-                what = "run-length";
-                result = decodeRunLength(data, unpacked, kMaxUnpacked);
-            }
-            if (!result.complete && found.empty()) {
-                found = std::string("its ") + what + " data is damaged " + std::to_string(result.consumed) + " bytes in (" +
-                        result.error + ")";
-            }
-        }
-
-        // Only the two compressing filters have predictors.
-        if (kind == FilterKind::Flate || kind == FilterKind::Lzw) {
-            PredictorParams predictor;
-            predictor.predictor = static_cast<int>(std::clamp<int64_t>(get(dict, "Predictor").asInt(1), 0, 100));
-            predictor.colors = static_cast<int>(std::clamp<int64_t>(get(dict, "Colors").asInt(1), 0, 1000));
-            predictor.bitsPerComponent = static_cast<int>(std::clamp<int64_t>(get(dict, "BitsPerComponent").asInt(8), 0, 100));
-            predictor.columns = static_cast<int>(std::clamp<int64_t>(get(dict, "Columns").asInt(1), 0, 1 << 30));
-            std::string why;
-            if (!undoPredictor(unpacked, predictor, &why)) throw PdfError("the data is stored with " + why);
-        }
-
-        storage = std::move(unpacked);
-        data = storage;
+        FilterStep step;
+        step.kind = filterKind(name);
+        step.name = name.isName() ? name.asName() : std::string("an unnamed filter");
+        step.earlyChange = get(dict, "EarlyChange").asInt(1) != 0;
+        step.predictor.predictor = static_cast<int>(std::clamp<int64_t>(get(dict, "Predictor").asInt(1), 0, 100));
+        step.predictor.colors = static_cast<int>(std::clamp<int64_t>(get(dict, "Colors").asInt(1), 0, 1000));
+        step.predictor.bitsPerComponent = static_cast<int>(std::clamp<int64_t>(get(dict, "BitsPerComponent").asInt(8), 0, 100));
+        step.predictor.columns = static_cast<int>(std::clamp<int64_t>(get(dict, "Columns").asInt(1), 0, 1 << 30));
+        steps.push_back(std::move(step));
     }
-    if (!found.empty()) {
-        if (!problem) throw PdfError(found);
-        *problem = found;
-    }
-    return data;
+    return steps;
 }
 
 Document::PageData Document::pageContent(int index, std::string& storage) {
@@ -1169,6 +1136,16 @@ std::shared_ptr<const Font> Document::font(const Object& fontObject) {
     std::shared_ptr<const Font> font = loadFont(*this, fontObject);
     fonts_[num] = font;
     return font;
+}
+
+std::shared_ptr<const Image> Document::image(const Object& imageObject) {
+    if (!imageObject.isRef()) return loadImage(*this, imageObject);
+    const int num = imageObject.asRef().num;
+    auto found = images_.find(num);
+    if (found != images_.end()) return found->second;
+    std::shared_ptr<const Image> image = loadImage(*this, resolve(imageObject));
+    images_[num] = image;
+    return image;
 }
 
 std::string Document::info(std::string_view key) {

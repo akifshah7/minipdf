@@ -9,6 +9,7 @@
 #include "pdf/content.h"
 #include "pdf/document.h"
 #include "render/glyphcache.h"
+#include "render/imagecache.h"
 #include "render/pixmap.h"
 
 namespace minipdf {
@@ -150,6 +151,8 @@ public:
 
     std::string title() const;
     const GlyphCache& glyphCache() const { return glyphs_; }
+    // The pixels kept of the images drawn last.
+    ImageCache& imageCache() { return images_; }
 
 private:
     // A page is kept as tiles of so many pixels each way (those along its
@@ -259,6 +262,7 @@ private:
     bool dirty_ = true;
     Pixmap frame_;
     GlyphCache glyphs_;
+    ImageCache images_;
     std::map<int, std::shared_ptr<const pdf::PageContent>> contents_;
     std::list<Rendered> rendered_;  // most recently used first
 };

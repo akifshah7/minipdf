@@ -282,7 +282,19 @@ TEST(filters_read_what_other_programs_wrote) {
         CHECK_EQ(doc->pageCount(), 1);
         PageContent content = interpretPage(*doc, 0);
         CHECK(content.error.empty());
-        CHECK_EQ(content.notDrawn["images"], 1);
+        // Its image is drawn: one image, whose pixels are the samples.
+        CHECK(content.notDrawn.empty());
+        CHECK_EQ(content.list.images.size(), size_t(1));
+        if (content.list.images.size() == 1) {
+            const Image& placed = *content.list.images[0].image;
+            CHECK_EQ(placed.colorSpace, std::string("DeviceGray"));
+            CHECK_EQ(placed.bits, 8);
+            CHECK_EQ(static_cast<size_t>(placed.width) * static_cast<size_t>(placed.height), c.samples.size());
+            const ImagePixels pixels = placed.pixels();
+            CHECK_EQ(pixels.problem, std::string());
+            CHECK_EQ(pixels.rows, placed.height);
+            CHECK(std::string(pixels.data.begin(), pixels.data.end()) == c.samples);
+        }
 
         const Object image = doc->get(doc->get(doc->page(0).resources.asDict(), "XObject").asDict(), "Im0");
         CHECK(image.isStream());

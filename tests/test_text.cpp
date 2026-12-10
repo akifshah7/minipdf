@@ -168,6 +168,24 @@ TEST(builtin_font_draws_the_latin_encodings_and_greek) {
     CHECK(ccedilla[3] > ink('c', 500)[3] + 8);    // a cedilla hangs below
 }
 
+// Every glyph a page places is asked whether the built-in font has it, so
+// the answer comes from a table by character and not from a search of the
+// font: it has to be yes for the characters of the font and for no other.
+TEST(builtin_font_says_which_characters_it_has) {
+    const std::vector<char32_t> all = font::builtinCharacters();
+    size_t next = 0, wrong = 0;
+    for (char32_t c = 0; c < 0x30000; ++c) {
+        const bool listed = next < all.size() && all[next] == c;
+        if (listed) ++next;
+        if (font::builtinHasGlyph(c) != listed && wrong++ < 5) {
+            testing::fail(__FILE__, __LINE__, "wrong about character " + std::to_string(c));
+        }
+    }
+    CHECK_EQ(next, all.size());
+    CHECK(!font::builtinHasGlyph(0x10FFFF));
+    CHECK(!font::builtinHasGlyph(0xFFFFFFFF));
+}
+
 TEST(fonts_take_their_codes_from_the_encoding) {
     // The same four bytes in each encoding.
     const std::string show = "BT /FX 10 Tf 0 0 Td <8EE9A5D0> Tj ET";

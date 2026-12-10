@@ -11,11 +11,13 @@
 
 #include "base/file.h"
 #include "base/geometry.h"
+#include "pdf/filters.h"
 #include "pdf/object.h"
 
 namespace minipdf::pdf {
 
 struct Font;
+struct Image;
 struct FileScan;
 class Lexer;
 
@@ -93,6 +95,10 @@ public:
     // The names of the stream's filters as the file gives them, in the order
     // they are undone.
     std::vector<std::string> streamFilters(const Object& stream);
+    // The same filters with their settings, for undoFilters (pdf/filters.h);
+    // or those of a /Filter entry and its /DecodeParms.
+    std::vector<FilterStep> filterSteps(const Object& stream);
+    std::vector<FilterStep> filterSteps(const Object& filter, const Object& params);
 
     // A page's content streams joined together.
     struct PageData {
@@ -111,6 +117,11 @@ public:
 
     // The font for a font dictionary or a reference to one, loaded once.
     std::shared_ptr<const Font> font(const Object& fontObject);
+    // The image for an image XObject or a reference to one, loaded once:
+    // what its dictionary says, not its data (pdf/image.h).
+    std::shared_ptr<const Image> image(const Object& imageObject);
+    // The file itself, for what reads from it later by itself.
+    std::shared_ptr<const FileData> file() const { return file_; }
 
     // An entry of the document information dictionary as UTF-8.
     std::string info(std::string_view key);
@@ -220,6 +231,7 @@ private:
     Object catalog_;
     std::vector<Page> pages_;
     std::map<int, std::shared_ptr<const Font>> fonts_;
+    std::map<int, std::shared_ptr<const Image>> images_;
     std::vector<std::string> warnings_;
 };
 

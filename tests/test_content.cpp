@@ -246,8 +246,15 @@ TEST(content_counts_what_is_not_drawn) {
                               "BI /W 2 /H 1 /BPC 8 /CS /G ID \x01(\xff EI BT /F1 10 Tf 0 0 Td (after) Tj ET");
     CHECK_EQ(c.list.shapes.size(), size_t(2));   // the square is filled and the line drawn
     CHECK_EQ(c.notDrawn.at("clipping paths"), 1);
-    CHECK_EQ(c.notDrawn.at("inline images"), 1);
     CHECK_EQ(c.notDrawn.at("other XObjects"), 1);
+    CHECK_EQ(c.notDrawn.size(), size_t(2));
+    // The inline image is one of the page's images, with the bytes between ID and EI.
+    CHECK_EQ(c.list.images.size(), size_t(1));
+    const ImagePixels pixels = c.list.images[0].image->pixels();
+    CHECK_EQ(pixels.rows, 1);
+    CHECK_EQ(pixels.data.size(), size_t(2));
+    CHECK_EQ(pixels.data[0], 0x01);
+    CHECK_EQ(pixels.data[1], '(');
     // The image bytes held an unbalanced parenthesis; the text after it still comes out.
     CHECK_EQ(c.list.runs.size(), size_t(1));
     CHECK_EQ(runText(c.list.runs[0]), std::string("after"));
