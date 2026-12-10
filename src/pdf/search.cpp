@@ -82,6 +82,67 @@ bool isWordCharacter(char32_t c) {
     return !(c >= 0x2000 && c <= 0x206F) && !(c >= 0x3000 && c <= 0x303F);
 }
 
+bool isLetter(char32_t c) { return isWordCharacter(c) && !(c >= '0' && c <= '9'); }
+
+// The characters a word is divided or joined with: the hyphen of the
+// keyboard, the soft hyphen and the hyphen proper.
+bool isHyphen(char32_t c) { return c == '-' || c == 0xAD || c == 0x2010; }
+
+// What a hyphen at the end of a line may be to a search.
+enum class Joint : uint8_t {
+    None,
+    Joined,    // it joins what stands either side of the line break: the break is no space
+    Divided    // and it may only divide a word there, so the word is found without it too
+};
+
+// For each character of the folded text, whether it is a hyphen at the end
+// of a line with the word going on in the next: the text has it as a hyphen,
+// one space for the line break, and the rest of the word. A hyphen between
+// two letters may be the division of one word ("compres-", "sion") or part
+// of how a word is written ("well-", "known"), and nothing on the page says
+// which; one with a digit either side ("pages 3-", "5") is never a division.
+// A dash with a space before it joins nothing.
+std::vector<Joint> lineEndHyphens(const std::u32string& text, const std::u32string& have,
+                                  const std::vector<size_t>& from) {
+    std::vector<Joint> joints(have.size(), Joint::None);
+    for (size_t i = 1; i + 2 < have.size(); ++i) {
+        if (!isHyphen(have[i]) || have[i + 1] != U' ') continue;
+        const size_t hyphen = from[i], next = from[i + 2];
+        if (std::find(text.begin() + static_cast<long>(hyphen), text.begin() + static_cast<long>(next), U'\n') ==
+            text.begin() + static_cast<long>(next)) {
+            continue;   // a hyphen and a space within a line
+        }
+        const char32_t before = text[hyphen - 1], after = text[next];
+        if (!isWordCharacter(before) || !isWordCharacter(after)) continue;
+        joints[i] = isLetter(before) && isLetter(after) ? Joint::Divided : Joint::Joined;
+    }
+    return joints;
+}
+
+// Where the needle ends when the folded text has it from `at` on, or npos.
+// Besides character for character, a hyphen at the end of a line is passed
+// over with its line break where the needle goes on with the word, and its
+// line break alone where the needle has the hyphen and no space after it.
+size_t matchEnd(const std::u32string& have, const std::vector<Joint>& joints, const std::u32string& wanted, size_t at) {
+    size_t i = at;
+    for (size_t j = 0; j < wanted.size();) {
+        if (i >= have.size()) return std::u32string::npos;
+        if (joints[i] != Joint::None && isHyphen(wanted[j])) {
+            ++i;
+            ++j;
+            if (j < wanted.size() && wanted[j] != U' ') ++i;
+        } else if (joints[i] == Joint::Divided && j > 0) {
+            i += 2;
+        } else if (have[i] == wanted[j]) {
+            ++i;
+            ++j;
+        } else {
+            return std::u32string::npos;
+        }
+    }
+    return i;
+}
+
 // The hit that covers the characters from `begin` up to `end` of the page's
 // text, with where they are on the page.
 TextHit hitAt(const DisplayList& list, const PageText& text, size_t begin, size_t end) {
@@ -128,8 +189,11 @@ std::vector<TextHit> findText(const DisplayList& list, const PageText& text, std
     std::vector<size_t> from;
     const std::u32string have = fold(text.text, &from);
 
-    for (size_t at = have.find(wanted); at != std::u32string::npos; at = have.find(wanted, at + wanted.size())) {
-        hits.push_back(hitAt(list, text, from[at], from[at + wanted.size() - 1] + 1));
+    const std::vector<Joint> joints = lineEndHyphens(text.text, have, from);
+    for (size_t at = have.find(wanted[0]); at != std::u32string::npos;) {
+        const size_t end = matchEnd(have, joints, wanted, at);
+        if (end != std::u32string::npos) hits.push_back(hitAt(list, text, from[at], from[end - 1] + 1));
+        at = have.find(wanted[0], end != std::u32string::npos ? end : at + 1);
     }
 
     // A word that the page sets with its letters apart, too short for the

@@ -594,6 +594,26 @@ TEST(find_goes_by_the_order_text_is_read_in) {
         CHECK_NEAR(hits[0].lines[1].y, startOfSecond->y, 1e-6);
     }
 
+    // A word divided between the foot of the first column and the head of
+    // the second is found by the word.
+    std::vector<Line> divided = lines;
+    for (Line& l : divided) {
+        if (&l - divided.data() == endOfFirst - lines.data()) l.text.replace(l.text.rfind(' ') + 1, std::string::npos, "compres-");
+        if (&l - divided.data() == startOfSecond - lines.data()) l.text.replace(0, l.text.find(' '), "sion");
+    }
+    for (DrawOrder order : {DrawOrder::AsRead, DrawOrder::AcrossColumns, DrawOrder::BottomUp, DrawOrder::Shuffled}) {
+        const PageContent c = drawn(divided, order);
+        const std::vector<TextHit> hits = findText(c.list, pageText(c.list), U"compression");
+        CHECK_EQ(hits.size(), size_t(1));
+        if (hits.size() != 1 || hits[0].lines.size() != 2) {
+            CHECK(hits.size() == 1 && hits[0].lines.size() == 2);
+            continue;
+        }
+        CHECK_NEAR(hits[0].lines[0].y, endOfFirst->y, 1e-6);
+        CHECK_NEAR(hits[0].lines[1].x, startOfSecond->x, 1e-6);
+        CHECK_NEAR(hits[0].lines[1].y, startOfSecond->y, 1e-6);
+    }
+
     // Two words with a line break between them, on a page drawn from the
     // bottom up.
     const PageContent c = contentOf("BT /F1 10 Tf 72 686 Td (words here) Tj 0 14 Td (and two) Tj ET");

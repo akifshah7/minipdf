@@ -71,7 +71,9 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   invisible, and each of these with the glyphs added to the clipping shape, which later text is
   then clipped to until `Q`
 - [x] Fill colour from `g rg k` and `sc scn`, stroke colour from `G RG K` and `SC SCN` (grey, RGB,
-  CMYK by number of components); line width from `w`
+  CMYK by number of components); line width from `w`. CMYK becomes RGB by PDF's rule, the
+  black added to each of the three inks, so a colour with black in it is as dark as
+  Ghostscript makes it by the same rule
 - [x] Simple fonts (Type 1 and TrueType dictionaries): `/Widths`, `/FirstChar`, `/MissingWidth`,
   `/Encoding` by name or with `/Differences`; Standard, WinAnsi, MacRoman and MacExpert
   encodings, and Symbol's and ZapfDingbats' own
@@ -173,6 +175,10 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   ink of its width wherever it falls
 - [x] Filled in the fill colour of the moment (`g rg k sc scn`), in paint order with the text:
   a shape painted later covers text and shapes painted before
+- [x] Shapes of one colour that meet leave no pale line between them: bars side by side or
+  one above the other, the triangles or strips an area is built from, a line along the
+  edge of a fill. Where they follow one another in the paint order, they are painted as
+  one shape, whatever part of a pixel each covers
 - [x] Shapes and lines are clipped by text used as a clipping shape (render modes 4 to 7), as
   text is
 - [x] Lines along paths: `S`, and `s`, which closes the path first, in the stroke colour (`G RG
@@ -222,7 +228,10 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   the window
 - [x] The title names the page that has most of itself in the window
 - [x] The pages are refitted when the window is resized, and the place in the document is
-  kept; the window opens as high as the first page and as wide as the widest
+  kept: the line at the top of the window stays at the top, at whatever size the pages
+  then have, also through the many sizes of a window that is dragged, and dragging back
+  leads to the very row it started from. The window opens as high as the first page and
+  as wide as the widest
 - [x] What is just below and just above the window is prepared while idle, so scrolling into
   it only copies pictures
 - [x] A notice in the window when the file cannot be opened, and on the page when a page cannot be
@@ -247,8 +256,9 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   letters are in: the page, where on it the hit starts (as `glyphs` gives the place of a
   glyph), how long it is along its line, the size of its type and its text; then how many
   hits there are. Several words in quotes are found also where a line break lies between
-  them. It says how much text it could not search, and fails after printing the hits when
-  a page cannot be shown
+  them, and a word where the page divides it with a hyphen at the end of a line
+  (`compres-`, `sion`). It says how much text it could not search, and fails after
+  printing the hits when a page cannot be shown
 - [x] `font NAME`: what was read from the program a font of the page embeds (its tables, code
   maps and problems, and the glyph of each code); `outlines NAME [N]`: the outlines of its
   glyphs, or of glyph N, as lines of `M`, `L`, `Q` and `Z` in the units of the font
@@ -497,9 +507,15 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   by letter, in pieces out of order, or with its letters apart. Several words are found
   across a line break, and from the foot of one column to the head of the next, wherever
   the reading order is found; where it is not (see above), only where the page draws the
-  second line straight after the first. A word that the page divides with a hyphen at the
-  end of a line is not found. Text in a font that does not say what its characters are
-  cannot be found; `find` says how many characters that is.
+  second line straight after the first. Text in a font that does not say what its
+  characters are cannot be found; `find` says how many characters that is.
+- **A hyphen at the end of a line is taken both ways.** A word divided there is found by
+  the word, and one written with a hyphen by its spelling (`well-known` where the line
+  ends after `well-`). Nothing on the page tells the two apart, so `wellknown` finds
+  that place as well, and `compres-sion` the divided word. A word divided between two
+  pages is not found, since each page is searched by itself, and neither is one that
+  the page divides without a hyphen. `text` prints a divided word as the page has it,
+  in its two halves. The hit's text in `find` is the page's too: `compres- sion`.
 - Text hidden by a clip, or drawn invisibly, is extracted like any other.
 - **The predefined CMaps are not there.** Text in a font that names one of the CMaps for
   Chinese, Japanese or Korean encodings (`UniJIS-UCS2-H`, `90ms-RKSJ-H` and so on) is left
@@ -554,15 +570,20 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   comes out wrong. A shape filled with a pattern, or a line drawn with one, is left out and
   counted by `dump` (text in a pattern is still drawn in the colour before it); shadings
   (`sh`) are counted too. Nothing is transparent.
-- **CMYK colours with black in them are too light.** `k` and `K` turn CMYK into RGB as
-  (1 - c)(1 - k) for each of the three, where PDF's plain rule, which Ghostscript follows
-  when told to, is 1 - min(1, c + k): half cyan with half black comes out a quarter red
-  where it should have none. Text has the same colours. The pages of shapes use CMYK
-  colours without black, so the comparison with Ghostscript does not see it.
-- **A faint seam where two shapes meet.** Shapes that share an edge which falls inside a row
-  or column of pixels each cover part of those pixels, and the paper shows through a little
-  between them. Files that build an area out of strips or tiles show these seams at most
-  zooms.
+- **CMYK colours go by PDF's plain rule, not through a colour profile.** `k` and `K` turn
+  CMYK into RGB as 1 - min(1, c + k) for each of the three, which is what the standard
+  gives for a screen and what Ghostscript does when told to (`-dUseFastColor`). A viewer
+  that manages colour takes CMYK through the profile of a printing press, and its
+  colours are less pure: the dark blue of the sample pages, `1 0.7 0.1 0.5 k`, is
+  #000066 here and #00305F in Ghostscript as it comes. No profile is read, of the file's
+  or any other.
+- **A faint seam where shapes of two colours meet.** Shapes that share an edge which falls
+  inside a row or column of pixels each cover part of those pixels, and the paper shows
+  through a little between them. Shapes of one colour are painted as one and have no
+  such seam, but only where they follow one another in the paint order under one clip:
+  two bars of one colour with a bar of another colour, or text, painted between them
+  still have it, and so does a file that builds an area out of strips or tiles in
+  changing colours (a blend drawn as many strips), at most zooms.
 - **A curve has at most 128 straight pieces**, which keeps a quarter circle round up to about
   3000 pixels across; beyond that its corners begin to show.
 - **Shapes and lines have only been compared with Ghostscript on the project's own four
@@ -578,6 +599,12 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   (zooming out at the first or last page, or wider than the document is) the window
   stops at the document's edge; the steps back in still return to where they began, but
   only if the window was not scrolled in between.
+- **A resized window keeps its top, not its middle or its foot.** What is in the top row
+  stays there. A window made narrower, with the pages fitted to it, keeps every line that
+  was in it, moved up towards the top; one made wider, where the pages grow, loses what
+  was in its lower part off the bottom, and a line that was being read there has to be
+  scrolled back to. The current page is not worked out again after a resize: in a window
+  made much lower it can be a page that is no longer in it, until the window is scrolled.
 - **A stepped zoom does not follow the window.** After Ctrl+Plus and Ctrl+Minus the pages
   have the size of the fitted width again but are no longer fitted: resizing the window
   leaves them as they are until W or Ctrl+0.
@@ -601,12 +628,21 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   different scales.
 - **The zoom is not remembered** from one run to the next, and the title does not say which
   it is.
-- **A tile of a page with many shapes costs the whole page's paths.** Each of the tiles a
-  large page is drawn in walks the page's whole display list and makes every shape's path
-  into polygons again; only filling them is limited to the tile. A page of thousands of
-  paths (a map, a plot) at a large size is therefore slow to come into view tile by tile,
-  and the further it is zoomed in the more tiles it has. None of the sample pages is such
-  a page.
+- **A tile of a page with many shapes costs much of the whole page's paths.** Each of the
+  tiles a large page is drawn in walks the page's whole display list. A filled shape
+  that reaches no pixel of the tile is passed over by the box around its points, but
+  every line is made into its pieces to see how far it reaches, and shapes of one colour
+  that touch one another are swept together as far as they go, also beyond the tile;
+  only filling them is limited to the tile. A page of thousands of paths (a map, a plot)
+  at a large size is therefore slow to come into view tile by tile, and the further it
+  is zoomed in the more tiles it has. None of the sample pages is such a page.
+- **Shapes of one colour that touch are swept together, which can cost more.** Hundreds
+  of them in one row of pixels are one sweep with all their edges in it. Of the pages
+  made to try it, three take less time than before (2000 strips that meet 3 ms for 11,
+  10,000 squares that meet 16 ms for 19, 600 thin lines across each other 75 ms for
+  106) and one a tenth more (3300 small rings set like text in outlines, 16 ms for 15);
+  4900 squares that do not meet take what they did. No page from elsewhere has been
+  tried.
 - **Scrolling is by wheel and keys only.** There is no scroll bar, no dragging the page with
   the mouse, and nothing but the page number in the title says where in the document the
   window is. A key or a notch moves the window at once, in one step; nothing glides.
@@ -688,8 +724,17 @@ What works today (ticked), what is known to be wrong or missing in it, and every
 - [x] Lines along paths (`S s`, and the outline of `B b B* b*`) at any width, with the
   default corners and ends
 - [x] Line joins (`j`): miter, round and bevel
+- [x] Shapes of one colour that meet, painted as one where they follow one another in the
+  paint order, so that no pale line shows between them
+- [ ] The seams that are left: between shapes of two colours that meet inside a pixel (an
+  area built of strips in changing colours), and between shapes of one colour with
+  something else painted between them
 - [ ] Line caps, the miter limit and dashes (`J M d`) for lines along paths
 - [ ] Clipping paths (`W`, `W*`)
+- [x] CMYK colours with black in them (`k`, `K`) by PDF's rule, the black added to each
+  of the three inks
+- [ ] CMYK through a colour profile, as a viewer that manages colour shows it; today the
+  colours are purer than there
 - [ ] Colour spaces: DeviceGray/RGB/CMYK, CalGray/CalRGB/Lab, ICCBased (by component count),
   Indexed, Separation and DeviceN (through their tint transforms)
 - [ ] Extended graphics state (`gs`): line settings, font, constant alpha
@@ -744,6 +789,10 @@ What works today (ticked), what is known to be wrong or missing in it, and every
 - [ ] Fitting again after stepping: steps that lead back to the size of the fitted width
   make it the fitted width again, so that it follows the window when it is resized; today
   only W or Ctrl+0 does that
+- [x] A resized window keeps the line at its top where it is, also through the many sizes
+  of a window that is dragged
+- [ ] The current page worked out again after a resize: in a window made much lower it
+  can be a page that is no longer in it, until the window is scrolled
 - [ ] Actual size and a scale typed in; the zoom remembered
 - [ ] Drag to pan; a scroll bar
 - [ ] Go to a page by number; back and forward through visited positions
@@ -751,8 +800,9 @@ What works today (ticked), what is known to be wrong or missing in it, and every
   place
 - [ ] Search in the window: find as you type, next and previous match, highlights,
   whole-document search in the background
+- [x] Search finds a word that is divided with a hyphen at the end of a line
 - [ ] Search for whole words and with the case kept; letters found whatever their accents;
-  words divided at the end of a line
+  a word divided between two pages
 - [x] Text extraction in reading order: columns, and lines drawn out of order
 - [x] A figure across the columns in the middle of the page: both columns above it, the
   figure, both columns under it
@@ -779,6 +829,8 @@ What works today (ticked), what is known to be wrong or missing in it, and every
 - [ ] Drawing on worker threads, with the visible page first; cancel work that is no longer needed
 - [x] Page pictures in tiles, so that a page larger than the window, down or across, is
   drawn and kept only where the window is
+- [ ] A page of many shapes in tiles: the pieces of its lines, and which of its shapes
+  touch, worked out once for the page and not again for every tile
 - [ ] A bound on the fonts a document keeps: every font of the pages visited stays loaded,
   with its unpacked program, until the file is closed, and so does every object read
 - [ ] A memory budget for all caches

@@ -1939,9 +1939,11 @@ void shapesSample(Writer& w) {
 
     heading(376, "Colour and paint order");
     y = 302;
-    // Grey, RGB and CMYK; each disc covers part of the one before.
+    // Grey, RGB and CMYK; each disc covers part of the one before. The CMYK
+    // one has black in it, a dark blue, since that is where a wrong rule for
+    // turning CMYK into RGB shows.
     draw("0.6 g " + circle(left + 30, y + 34, 28) + "f 0.95 0.6 0.1 rg " + circle(left + 52, y + 30, 28) +
-         "f 0.9 0.1 0 0 k " + circle(left + 72, y + 34, 28) + "f ");
+         "f 1 0.7 0.1 0.5 k " + circle(left + 72, y + 34, 28) + "f ");
     label(0, y - 12, "g, rg and k, each over the last");
     {
         draw("0.98 0.85 0.3 rg " + path({left + step, y + 34, 100, 30}, "re") + "f ");
@@ -2193,9 +2195,9 @@ void linesSample(Writer& w) {
         draw(wave + "S ");
         label(0, y, "four c, S  a wave");
     }
-    // Grey, RGB and CMYK; each line crosses the ones before.
+    // Grey, RGB and CMYK, with black in it; each line crosses the ones before.
     draw("6 w 0.6 G " + path({cell(1), y + 8}, "m") + path({cell(1) + 100, y + 48}, "l") + "S 0.95 0.6 0.1 RG " +
-         path({cell(1), y + 48}, "m") + path({cell(1) + 100, y + 8}, "l") + "S 0.9 0.1 0 0 K " + path({cell(1) + 50, y}, "m") +
+         path({cell(1), y + 48}, "m") + path({cell(1) + 100, y + 8}, "l") + "S 1 0.7 0.1 0.5 K " + path({cell(1) + 50, y}, "m") +
          path({cell(1) + 50, y + 56}, "l") + "S ");
     label(1, y, "G, RG and K, each over the last");
     {

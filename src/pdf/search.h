@@ -31,7 +31,12 @@ std::u32string foldForSearch(std::u32string_view text);
 // text: `text` is pageText(list). Text is compared as foldForSearch has it,
 // so a capital finds a small letter and a space in the needle a line break
 // on the page. The needle is found anywhere, also inside a word; a hit
-// starts no earlier than where the one before it ended. A needle without a
+// starts no earlier than where the one before it ended. A word that the
+// page divides at the end of a line ("compres-", "sion") is found by the
+// word: a hyphen that ends a line between two letters, and the line break
+// after it, may be passed over, and the hit then covers both. A needle
+// with the hyphen in it ("well-known") is found where the line ends at the
+// hyphen. A needle without a
 // space is also found where the page sets its letters apart and the text
 // has them as single letters ("w o r d"), each standing by itself with a
 // space between that was put in for the gap. A needle with nothing but

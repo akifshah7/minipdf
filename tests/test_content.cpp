@@ -151,6 +151,40 @@ TEST(content_colours) {
     CHECK_EQ(c.list.runs[7].color.rgb(), 0xFF0080u);  // components are clamped
 }
 
+TEST(content_cmyk_colours_add_the_black_to_each_ink) {
+    // PDF's rule: red is 1 - min(1, cyan + black), and so on. A dark blue
+    // with black in it, as text, as a fill, as a line and through scn and SCN.
+    PageContent c = contentOf("1 0.7 0.1 0.5 k BT /F1 10 Tf 0 0 Td (a) Tj ET 0 0 5 5 re f "
+                              "1 0.7 0.1 0.5 K 0 0 m 5 5 l S "
+                              "/CS0 cs 1 0.7 0.1 0.5 scn 0 0 5 5 re f /CS0 CS 1 0.7 0.1 0.5 SCN 0 0 m 5 5 l S");
+    CHECK_EQ(c.list.runs.size(), size_t(1));
+    CHECK_EQ(c.list.shapes.size(), size_t(4));
+    if (c.list.runs.size() != 1 || c.list.shapes.size() != 4) return;
+    // Cyan and black are 1.5, magenta and black 1.2: no red and no green.
+    // Yellow and black are 0.6, which leaves 0.4 of the blue.
+    CHECK_EQ(c.list.runs[0].color.rgb(), 0x000066u);
+    for (const Shape& shape : c.list.shapes) CHECK_EQ(shape.color.rgb(), 0x000066u);
+
+    // Each of the three by itself, and what the rule gives at its ends.
+    auto colour = [](const std::string& k) {
+        const PageContent one = contentOf(k + " k 0 0 5 5 re f");
+        return one.list.shapes.size() == 1 ? one.list.shapes[0].color.rgb() : 0xFFFFFFFFu;
+    };
+    CHECK_EQ(colour("0 0 0 0"), 0xFFFFFFu);
+    CHECK_EQ(colour("0 0 0 1"), 0x000000u);
+    CHECK_EQ(colour("0 0 0 0.5"), 0x808080u);
+    CHECK_EQ(colour("1 0 0 0"), 0x00FFFFu);
+    CHECK_EQ(colour("0 1 0 0"), 0xFF00FFu);
+    CHECK_EQ(colour("0 0 1 0"), 0xFFFF00u);
+    CHECK_EQ(colour("0.5 0 0 0.5"), 0x008080u);        // half cyan and half black: no red at all
+    CHECK_EQ(colour("0.2 0.4 0.6 0.2"), 0x996633u);    // 0.6, 0.4 and 0.2 are left
+    CHECK_EQ(colour("0.8 0.2 0.9 0.6"), 0x003300u);    // a dark green
+    CHECK_EQ(colour("1 1 1 1"), 0x000000u);
+    // Numbers outside 0 to 1 are taken as the nearer end.
+    CHECK_EQ(colour("2 -1 0.5 -3"), 0x00FF80u);
+    CHECK_EQ(colour("-1 -1 -1 0.25"), 0xBFBFBFu);
+}
+
 TEST(content_strings_are_decoded) {
     PageContent c = contentOf("BT /F1 10 Tf 0 0 Td <48657820> Tj (\\(esc\\) \\101\\351) Tj ET");
     CHECK_EQ(runText(c.list.runs[0]), std::string("Hex "));

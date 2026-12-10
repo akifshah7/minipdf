@@ -18,6 +18,7 @@ const double kMaxCoord = 1e7;  // keeps pixel coordinates inside int range
 
 void Rasterizer::clear() {
     edges_.clear();
+    shapeRules_.clear();
     open_ = false;
     banded_ = false;
 }
@@ -50,6 +51,11 @@ void Rasterizer::closePath() {
     open_ = false;
 }
 
+void Rasterizer::nextShape(bool evenOdd) {
+    closePath();
+    shapeRules_.push_back(evenOdd ? 1 : 0);
+}
+
 void Rasterizer::addPolygon(const Point* points, int count) {
     if (count < 3) return;
     moveTo(points[0].x, points[0].y);
@@ -72,11 +78,12 @@ void Rasterizer::addEdge(double xa, double ya, double xb, double yb) {
     minY_ = std::min({minY_, ya, yb});
     maxY_ = std::max({maxY_, ya, yb});
     if (ya == yb) return;  // a horizontal edge crosses no scanline
+    const int shape = shapeRules_.empty() ? 0 : static_cast<int>(shapeRules_.size()) - 1;
     Edge e;
     if (ya < yb) {
-        e = {xa, ya, xb, yb, 0, 1};
+        e = {xa, ya, xb, yb, 0, 1, shape};
     } else {
-        e = {xb, yb, xa, ya, 0, -1};
+        e = {xb, yb, xa, ya, 0, -1, shape};
     }
     e.slope = (e.x1 - e.x0) / (e.y1 - e.y0);
     edges_.push_back(e);
@@ -101,7 +108,8 @@ void Rasterizer::begin(int x0, int y0, int x1, int y1, bool evenOdd) {
     clipX1_ = std::max(clipX0_, std::min(x1, bx1));
     row_ = std::max(y0, by0);
     rowEnd_ = std::min(y1, by1);
-    evenOdd_ = evenOdd;
+    evenOdd_ = shapeRules_.empty() ? evenOdd : shapeRules_[0] != 0;
+    windings_.assign(shapeRules_.size(), 0);
     next_ = 0;
     active_.clear();
     std::sort(edges_.begin(), edges_.end(), [](const Edge& a, const Edge& b) { return a.y0 < b.y0; });
@@ -131,6 +139,70 @@ void Rasterizer::addSpan(double xa, double xb, float weight, int& lo, int& hi) {
     }
     lo = std::min(lo, ia);
     hi = std::max(hi, ib);
+}
+
+// One band of several shapes: each has its own winding number along the
+// line, and a stretch is covered from where the line enters the first of
+// them to where it has left them all.
+//
+// Many shapes together have many edges in a row, and sorting their
+// crossings anew for every band is what such a sweep would spend its time
+// on. The edges are therefore kept in the order they were crossed in at the
+// band before: from one band to the next few of them change places, and
+// putting those right takes a few steps. Where it would take many (a row in
+// which hundreds of edges start), the crossings are sorted outright.
+void Rasterizer::sweepShapes(double sy, float weight, int& lo, int& hi) {
+    crossings_.clear();
+    size_t kept = 0;
+    for (const size_t index : active_) {
+        const Edge& e = edges_[index];
+        if (e.y1 <= sy) continue;
+        active_[kept++] = index;
+        crossings_.push_back({e.x0 + (sy - e.y0) * e.slope, e.dir, static_cast<int>(index)});
+    }
+    active_.resize(kept);
+    if (kept < 2) return;
+
+    const size_t budget = 4 * kept + 64;
+    size_t moves = 0;
+    bool sorted = true;
+    for (size_t i = 1; i < kept && sorted; ++i) {
+        const Crossing c = crossings_[i];
+        size_t j = i;
+        for (; j > 0 && crossings_[j - 1].x > c.x; --j) {
+            crossings_[j] = crossings_[j - 1];
+            if (++moves > budget) {
+                sorted = false;
+                --j;
+                break;
+            }
+        }
+        crossings_[j] = c;
+    }
+    if (!sorted) {
+        std::sort(crossings_.begin(), crossings_.end(), [](const Crossing& a, const Crossing& b) { return a.x < b.x; });
+    }
+    for (size_t i = 0; i < kept; ++i) active_[i] = static_cast<size_t>(crossings_[i].edge);
+
+    int covering = 0;
+    double start = 0;
+    for (const Crossing& c : crossings_) {
+        const size_t shape = static_cast<size_t>(edges_[static_cast<size_t>(c.edge)].shape);
+        int& winding = windings_[shape];
+        const bool evenOdd = shapeRules_[shape] != 0;
+        const bool was = evenOdd ? (winding & 1) != 0 : winding != 0;
+        winding += c.dir;
+        const bool now = evenOdd ? (winding & 1) != 0 : winding != 0;
+        if (was == now) continue;
+        if (now) {
+            if (covering++ == 0) start = c.x;
+        } else if (--covering == 0) {
+            addSpan(start, c.x, weight, lo, hi);
+        }
+    }
+    // An edge that was refused (a point that is no number) leaves its shape
+    // open: nothing of that is carried to the next band.
+    for (const Crossing& c : crossings_) windings_[static_cast<size_t>(edges_[static_cast<size_t>(c.edge)].shape)] = 0;
 }
 
 bool Rasterizer::nextRow(int& outY, int& outX, const uint8_t*& outCoverage, int& outN) {
@@ -176,6 +248,10 @@ bool Rasterizer::nextRow(int& outY, int& outX, const uint8_t*& outCoverage, int&
             const float weight = static_cast<float>(to - from);
             from = to;
             while (next_ < edges_.size() && edges_[next_].y0 <= sy) active_.push_back(next_++);
+            if (shapeRules_.size() > 1) {
+                sweepShapes(sy, weight, lo, hi);
+                continue;
+            }
 
             crossings_.clear();
             for (size_t i = 0; i < active_.size();) {
@@ -185,15 +261,15 @@ bool Rasterizer::nextRow(int& outY, int& outX, const uint8_t*& outCoverage, int&
                     active_.pop_back();
                     continue;
                 }
-                crossings_.push_back({e.x0 + (sy - e.y0) * e.slope, e.dir});
+                crossings_.push_back({e.x0 + (sy - e.y0) * e.slope, e.dir, 0});
                 ++i;
             }
             if (crossings_.size() < 2) continue;
             std::sort(crossings_.begin(), crossings_.end(),
                       [](const Crossing& a, const Crossing& b) { return a.x < b.x; });
 
-            int winding = 0;
             double start = 0;
+            int winding = 0;
             for (const Crossing& c : crossings_) {
                 const bool was = evenOdd_ ? (winding & 1) != 0 : winding != 0;
                 winding += c.dir;

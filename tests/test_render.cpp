@@ -160,6 +160,106 @@ TEST(raster_overlapping_shapes_fill_as_their_union) {
     CHECK_EQ(nz[5 * 10 + 7], 255);
 }
 
+TEST(raster_shapes_swept_together_cover_what_any_of_them_covers) {
+    // Two rectangles that meet at x = 4.75, each a shape of its own: the
+    // pixels they share are covered three quarters by one and a quarter by
+    // the other, and whole between them.
+    Rasterizer r;
+    r.nextShape(false);
+    addRect(r, 1, 2, 4.75, 8);
+    r.nextShape(false);
+    addRect(r, 4.75, 2, 9, 8);
+    std::vector<int> g = sweep(r, 10, 10);
+    for (int y = 2; y < 8; ++y) {
+        for (int x = 1; x < 9; ++x) CHECK_EQ(g[static_cast<size_t>(y) * 10 + x], 255);
+    }
+    CHECK_NEAR(total(g), 8 * 6, 1e-3);
+
+    // One above the other, meeting at y = 4.3, and a third from 7.1 down
+    // that the second overlaps by a tenth of a pixel.
+    r.clear();
+    r.nextShape(false);
+    addRect(r, 1.5, 1, 8.5, 4.3);
+    r.nextShape(false);
+    addRect(r, 1.5, 4.3, 8.5, 7.2);
+    r.nextShape(false);
+    addRect(r, 1.5, 7.1, 8.5, 9);
+    g = sweep(r, 10, 10);
+    for (int y = 1; y < 9; ++y) {
+        CHECK_EQ(g[static_cast<size_t>(y) * 10 + 1], 128);
+        for (int x = 2; x < 8; ++x) CHECK_EQ(g[static_cast<size_t>(y) * 10 + x], 255);
+    }
+    CHECK_NEAR(total(g), 7 * 8, 0.05);   // 128 of 255 is a little over a half
+
+    // Two triangles that share the diagonal of a square.
+    r.clear();
+    const Point lower[3] = {{1, 1}, {9, 1}, {9, 9}}, upper[3] = {{9, 9}, {1, 9}, {1, 1}};
+    r.nextShape(false);
+    r.addPolygon(lower, 3);
+    r.nextShape(false);
+    r.addPolygon(upper, 3);
+    g = sweep(r, 10, 10);
+    for (int y = 1; y < 9; ++y) {
+        for (int x = 1; x < 9; ++x) CHECK_EQ(g[static_cast<size_t>(y) * 10 + x], 255);
+    }
+    CHECK_NEAR(total(g), 64, 1e-3);
+
+    // Shapes that overlap are covered once, also where they are wound in
+    // opposite directions: as one shape those would cancel.
+    r.clear();
+    r.nextShape(false);
+    addRect(r, 1, 2, 6, 8);
+    r.nextShape(false);
+    addRect(r, 4, 2, 9, 8, true);
+    g = sweep(r, 10, 10);
+    CHECK_EQ(g[5 * 10 + 5], 255);
+    CHECK_EQ(g[5 * 10 + 7], 255);
+    CHECK_NEAR(total(g), 8 * 6, 0.01);
+
+    // Each is inside by its own rule: a square in a square is a hole by the
+    // even-odd rule and none by the non-zero rule.
+    r.clear();
+    r.nextShape(true);
+    addRect(r, 0, 0, 5.5, 6);
+    addRect(r, 2, 2, 4, 4);
+    r.nextShape(false);
+    addRect(r, 5.5, 0, 10, 6);
+    addRect(r, 7, 1, 9, 5);
+    g = sweep(r, 10, 10);
+    CHECK_EQ(g[3 * 10 + 3], 0);
+    CHECK_EQ(g[3 * 10 + 8], 255);
+    CHECK_EQ(g[3 * 10 + 5], 255);
+    CHECK_NEAR(total(g), 60 - 4, 0.01);
+    // What one shape leaves open, another may fill.
+    r.nextShape(false);
+    addRect(r, 2, 2, 3, 4);
+    g = sweep(r, 10, 10);
+    CHECK_EQ(g[3 * 10 + 2], 255);
+    CHECK_EQ(g[3 * 10 + 3], 0);
+
+    // The same shape any number of times is the shape once, to the pixel.
+    Rasterizer once, often;
+    addRect(once, 1.3, 2.6, 6.4, 7.7);
+    for (int i = 0; i < 40; ++i) {
+        often.nextShape(i % 2 == 1);
+        addRect(often, 1.3, 2.6, 6.4, 7.7, i % 3 == 0);
+    }
+    CHECK(sweep(often, 10, 10) == sweep(once, 10, 10));
+
+    // A hundred strips, each 0.07 of a pixel high, that meet: no row
+    // between them is lighter than the rest.
+    r.clear();
+    for (int i = 0; i < 100; ++i) {
+        r.nextShape(false);
+        addRect(r, 1, 1.03 + 0.07 * i, 9, 1.03 + 0.07 * (i + 1));
+    }
+    g = sweep(r, 10, 10);
+    for (int y = 2; y < 8; ++y) {
+        for (int x = 1; x < 9; ++x) CHECK_EQ(g[static_cast<size_t>(y) * 10 + x], 255);
+    }
+    CHECK_NEAR(total(g), 8 * 7, 0.02);
+}
+
 TEST(raster_clips_to_the_sweep_rectangle) {
     Rasterizer r;
     addRect(r, -50, -50, 50, 50);

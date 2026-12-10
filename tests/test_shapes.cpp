@@ -587,6 +587,109 @@ TEST(shapes_are_clipped_by_text) {
     CHECK_EQ(inkBox(draw("q " + word + "Q 0 0 100 20 re f", 100)).pixels, 2000L);
 }
 
+TEST(shapes_of_one_colour_that_meet_leave_no_seam) {
+    // Two bars side by side that meet at x = 9.25, inside a pixel: one
+    // covers a quarter of that column and the other three quarters. Painted
+    // one after the other, a pale line would stand between them.
+    const std::string blue = "0 0 1 rg ";
+    const Pixmap bars = draw(blue + "3 4 6.25 12 re f 9.25 4 7 12 re f");
+    for (int x = 3; x < 16; ++x) CHECK_EQ(bars.at(x, 10), 0xFF0000FFu);
+    // They are what one path of both pieces is, pixel for pixel.
+    CHECK(bars.px == draw(blue + "3 4 6.25 12 re 9.25 4 7 12 re f").px);
+    // One above the other, meeting at y = 9.6; and in the other order.
+    const Pixmap stacked = draw(blue + "3 4 12 5.6 re f 3 9.6 12 6.4 re f");
+    for (int y = 4; y < 16; ++y) CHECK_EQ(stacked.at(8, y), 0xFF0000FFu);
+    CHECK(stacked.px == draw(blue + "3 4 12 5.6 re 3 9.6 12 6.4 re f").px);
+    CHECK(stacked.px == draw(blue + "3 9.6 12 6.4 re f 3 4 12 5.6 re f").px);
+    // At any zoom, and with a third shape far away drawn between the two.
+    const Pixmap zoomed = draw(blue + "3 4 6.25 12 re f 18 0 1 1 re f 9.25 4 7 12 re f", 20, 1.37);
+    for (int x = 5; x < 22; ++x) CHECK_EQ(zoomed.at(x, 14), 0xFF0000FFu);
+    // Two triangles that make a square, and a line along the edge of a fill
+    // in its colour: the line is 4 wide about x = 11.25 and starts at 9.25.
+    const Pixmap halves = draw(blue + "3.3 3.3 m 16.7 3.3 l 16.7 16.7 l f 16.7 16.7 m 3.3 16.7 l 3.3 3.3 l f");
+    for (int i = 4; i < 16; ++i) CHECK_EQ(halves.at(i, 19 - i), 0xFF0000FFu);
+    const Pixmap lined = draw(blue + "0 0 1 RG 4 w 3 4 6.25 12 re f 11.25 4 m 11.25 16 l S");
+    for (int x = 3; x < 13; ++x) CHECK_EQ(lined.at(x, 10), 0xFF0000FFu);
+
+    // The same shape painted twice, or three thousand times, is the shape
+    // painted once: its edges get no darker.
+    const std::string square = "2.5 3 4.25 5.5 re f ";
+    const Pixmap once = draw(square);
+    CHECK(draw(square + square).px == once.px);
+    std::string often;
+    for (int i = 0; i < 3000; ++i) often += square;
+    CHECK(draw(often).px == once.px);
+
+    // Shapes of one colour that share no pixel are painted as they were.
+    const std::string apart = "2.5 3 4.25 5.5 re f 8.5 3 4.25 5.5 re f 2.5 10.5 4.25 5.5 re f ";
+    const Pixmap three = draw(apart);
+    CHECK_EQ(black(three, 2, 14), 128);
+    CHECK_EQ(black(three, 6, 14), 191);
+    CHECK_EQ(black(three, 8, 14), 128);
+    CHECK_EQ(black(three, 12, 14), 191);
+    CHECK_NEAR(ink(three), 3 * 4.25 * 5.5, 0.1);
+
+    // Only what follows in the paint order in one colour is painted as one.
+    // A red bar between two blue ones is over the first and under the second,
+    const Pixmap between = draw(blue + "2 4 8 12 re f 1 0 0 rg 6 4 8 12 re f " + blue + "10 4 8 12 re f");
+    CHECK_EQ(between.at(4, 10), 0xFF0000FFu);
+    CHECK_EQ(between.at(8, 10), 0xFFFF0000u);
+    CHECK_EQ(between.at(12, 10), 0xFF0000FFu);
+    // text between two shapes of its colour is under the second,
+    const Pixmap covered = draw("0 0 100 100 re f 1 g BT /F1 40 Tf 10 30 Td (H) Tj ET 0 g 0 0 100 100 re f", 100);
+    for (uint32_t v : covered.px) CHECK_EQ(v, 0xFF000000u);
+    // and shapes under different clips keep their clips: one filled through
+    // letters and a strip that is not are the letters and the strip.
+    const std::string word = "BT /F1 60 Tf 10 30 Td 7 Tr (HI) Tj ET ";
+    const Pixmap letters = draw("q " + word + "0 0 100 100 re f Q", 100), strip = draw("0 0 100 20.5 re f", 100);
+    const Pixmap both = draw("q " + word + "0 0 100 100 re f Q 0 0 100 20.5 re f", 100);
+    CHECK(inkBox(letters).pixels > 400);
+    for (size_t i = 0; i < both.px.size(); ++i) {
+        if (strip.px[i] == 0xFFFFFFFFu) CHECK_EQ(both.px[i], letters.px[i]);
+        else if (letters.px[i] == 0xFFFFFFFFu) CHECK_EQ(both.px[i], strip.px[i]);
+    }
+}
+
+TEST(shapes_that_meet_are_the_same_in_every_part_of_the_page) {
+    // Squares that meet, with lines across them in their colour, drawn
+    // whole and in parts as the viewer draws its tiles: the same shapes are
+    // painted together in every part, so the parts are the whole.
+    std::string content = "0.1 0.2 0.6 rg 0.1 0.2 0.6 RG 0.7 w ";
+    for (int i = 0; i < 12; ++i) {
+        for (int j = 0; j < 12; ++j) {
+            if ((i * 7 + j * 3) % 11 == 0) continue;   // a few are left out
+            content += pdfwriter::num(5 + i * 4.3) + " " + pdfwriter::num(6 + j * 4.3) + " 4.3 4.3 re f ";
+        }
+    }
+    for (int i = 0; i < 6; ++i) content += pdfwriter::num(2 + i * 9.1) + " 2 m " + pdfwriter::num(58 - i * 3.7) + " 58 l S ";
+    auto doc = Document::fromBytes(onePagePdf(content, "[0 0 60 60]"));
+    const PageContent c = interpretPage(*doc, 0);
+    CHECK(c.error.empty());
+    int w, h;
+    const Matrix m = pageToDevice(doc->page(0), 1.7, &w, &h);
+    GlyphCache cache;
+    Pixmap whole(w, h, 0xFFFFFFFF);
+    drawDisplayList(c.list, m, whole, cache);
+    CHECK(inkBox(whole).pixels > 4000);
+    long compared = 0;
+    for (int top = 0; top < h; top += 37) {
+        for (int left = 0; left < w; left += 41) {
+            Matrix moved = m;
+            moved.e -= left;
+            moved.f -= top;
+            Pixmap part(std::min(41, w - left), std::min(37, h - top), 0xFFFFFFFF);
+            drawDisplayList(c.list, moved, part, cache);
+            for (int y = 0; y < part.h; ++y) {
+                for (int x = 0; x < part.w; ++x) {
+                    if (part.at(x, y) != whole.at(left + x, top + y)) CHECK_EQ(part.at(x, y), whole.at(left + x, top + y));
+                    ++compared;
+                }
+            }
+        }
+    }
+    CHECK_EQ(compared, static_cast<long>(w) * h);
+}
+
 TEST(shapes_far_beyond_the_page) {
     // A rectangle a hundred million points each way covers the page, at any zoom.
     for (double scale : {1.0, 50.0}) {

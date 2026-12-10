@@ -267,6 +267,17 @@ first drawing of a page's glyphs takes about a third longer than with the eighth
 page of `mkpdf truetype` 22 ms for 17, the dense page of `mkpdf text` 62 ms for 44, at the
 window's size); pages drawn from the glyph cache take what they did.
 
+Several shapes can be swept as one (`Rasterizer::nextShape`, `sweepShapes`). Each edge then
+belongs to a shape, each shape has a winding number of its own along the line and is inside
+by its own rule, and a stretch is covered from where the line enters the first shape to
+where it has left them all: what is inside any of them, each place once. That is how
+shapes of one colour that meet are painted (see Edges that meet, under Filled paths).
+Such a sweep can have thousands of edges in a row, and sorting their crossings anew for
+each band is what it would spend its time on; so the edges are kept in the order they were
+crossed in at the band before, and only those that have changed places are moved, with an
+outright sort where that would take long (a row in which hundreds of edges start). A
+sweep of one shape is what it was, to the pixel.
+
 **Built-in font** (`font/builtin`). There is no font library and there are no font files, so the
 viewer carries its own font. Each glyph is a few centre lines (lines, elliptical arcs, cubic
 curves) written as a short string, drawn with a round pen. One set of shapes therefore gives
@@ -373,7 +384,9 @@ in, and then has a scroll position sideways as well. What is decided here:
   as before; the tiles do not depend on the window, so changing its height, or its width
   under a stepped zoom, draws nothing again. What a tile costs beyond its pixels is the
   walk through the page's display list, which every tile of the page makes: glyphs of the
-  built-in font outside the tile are passed over, but each shape's path is made into its
+  built-in font outside the tile are passed over, and so are filled shapes that reach no
+  pixel of the tile, by the box around their points; but a line is made into its pieces
+  for every tile, to see how far it reaches, and each shape's path is made into its
   polygons again for every tile it is drawn in. Each pixel is worked out from the whole
   page's geometry, so tiles meet without a seam: each of the nine sample pages, shown in
   tiles in a window 1920 wide and again zoomed in five steps, is pixel for pixel the page
@@ -424,9 +437,23 @@ in, and then has a scroll position sideways as well. What is decided here:
   lie within that last line step, it is put at the top of the window instead (and going up,
   the end of a page at the bottom): everything above it was in the window before, so nothing
   is passed over, and such a window moves by whole pages however often the key is pressed.
-- *When the window changes size or the zoom changes* the pages change size, and the place
-  is kept: the top of the window is as far through the current page, and the gap after it,
-  as it was before. A page at the top of the window stays there.
+- *When the window changes size or the fitting changes* (W, F) the pages change size, and
+  the place is kept: what was in the top row of the window is in it afterwards. That is
+  the page the row is in and how far down that page it lies, or, between two pages, how
+  many pixels beyond the edge of the nearer (`placeAtTop`, `restorePlace`), so a line of
+  text at the top of the window stays there whole, and a page at the top of the window
+  stays there with its margin. The top is kept, where a zoom step keeps the middle,
+  because a window made narrower then loses nothing that was in it: everything moves up
+  towards the top row. The place is remembered like the point of a zoom step, and for the
+  same reason: the edge of a window that is dragged gives a new size for every pixel it
+  passes, each one rounds the place to a whole row, and a place worked out again from
+  that row every time wanders (a row offset that is under half the page stays the same
+  number of pixels while the page shrinks by one, so it ends up further down the page).
+  For as long as the window has not been scrolled in between, each change of size
+  therefore starts from the remembered point: the sizes on the way lead where one change
+  would, and dragging back leads to the very row it started from, also from the end of
+  the document, where the place cannot be kept. The current page is not worked out
+  again; it stays the one it was.
 - *The strip* along the bottom of the frame names its page (`Page 3 is damaged: ...`), since
   several can be in the window. There is one strip: for the current page, or else for the
   first page in the window that has something to say, so that no damaged page is on screen
@@ -679,6 +706,16 @@ star drawn as one line, which the line goes around twice, is left open. What is 
   nowhere further from it than 3/4 of the larger of |start - 2 c1 + c2| and |c1 - 2 c2 + end|,
   over n². A curve gets 128 pieces at most, which is enough for a quarter of a circle 3000
   pixels across.
+- *Colours.* The display list has every colour as RGB, for text, fills and lines alike.
+  Grey and RGB are taken as they are, and CMYK (`k`, `K`, and four numbers to `sc` or
+  `SC`) by the rule PDF gives for turning DeviceCMYK into DeviceRGB: red is
+  1 - min(1, cyan + black), and green and blue the same from magenta and yellow. The
+  black is added to each ink, not multiplied in: (1 - c)(1 - k), which was here first,
+  agrees wherever a colour has no black or nothing else, and is too light everywhere
+  between (half cyan with half black keeps a quarter of its red, a dark blue comes out
+  pale). Ghostscript gives the same numbers with `-dUseFastColor`; without it, it takes
+  CMYK through the profile of a press, which no rule of this kind gives and which is
+  left to the work on colour spaces.
 - *Paint order.* The display list keeps its runs and its shapes in lists of their own, since
   text extraction wants the runs alone, and a third list says in which order they are
   painted. A shape painted after text covers it.
@@ -694,10 +731,39 @@ star drawn as one line, which the line goes around twice, is left open. What is 
   (`/P1 scn`) is left out, not drawn in the colour that was set before. `dump` counts each
   kind under `not drawn`, and lists every shape that is drawn with the box around its points,
   its colour, what its path is made of, and `(even-odd)` where that is its rule.
-- *Edges that meet.* Each shape is painted by the share of each pixel it covers. Where two
-  shapes meet along an edge that falls inside a row or column of pixels, each covers part of
-  those pixels and the paper shows through a little: a faint seam, as in most viewers that
-  smooth edges this way. One path made of both pieces has no seam, since one sweep fills it.
+- *Edges that meet* (`ShapePainter::paintRun`). Each shape is painted by the share of each
+  pixel it covers. Where two shapes meet along an edge that falls inside a row or column
+  of pixels, each covers part of those pixels, and painted one after the other they let
+  what is under them show through a little: a pale line between two bars, as in most
+  viewers that smooth edges this way. One path made of both pieces has no such line,
+  since one sweep fills it. So shapes that follow one another in the paint order in one
+  colour and under one clip, fills and lines alike, are painted as if they were one path:
+  the rasterizer sweeps them together, each inside by its own rule, and covers what is
+  inside any of them once. With one colour the order among them does not matter, so
+  nothing else changes; it also means that a shape painted twice has edges no darker than
+  painted once. What is decided here:
+  - *Only those that share a pixel.* Sweeping many shapes together costs more than
+    sweeping each (every band walks all their edges in the row) and rounds a pixel's
+    share from other sums, a level of 255 apart in places. So of such a run only the
+    shapes whose pixels touch are swept together: those whose boxes of pixels overlap,
+    directly or through others (`groupByPixels`). The box of a fill is the one around
+    the points of its path; for a line it is the box around the pieces the line is made
+    of, measured by making them once more, since a guess at how far a pointed corner
+    reaches would group lines that are well apart. Shapes that share no pixel are
+    painted by themselves, exactly as before: the four sample pages of shapes and lines
+    have not changed in a single pixel.
+  - *The same in every tile.* The boxes are worked out from the whole page's geometry and
+    no shape is left out of its group for lying outside the picture being drawn, so every
+    tile sweeps the same shapes together and has the pixels of the page drawn whole. A
+    group that reaches no pixel of the picture is passed over as a whole.
+  - *Bounded.* Finding the groups goes through the boxes from left to right, or from the
+    top down where fewer then lie side by side. A run that would take more than four
+    million pairs of boxes is swept as one group, which is as right and only slower.
+  - *What it leaves.* Shapes in two colours that meet inside a pixel still show a little
+    of the paper between them, and so do shapes of one colour with something else
+    painted between them in the paint order, and a shape next to a glyph. Getting those
+    right takes knowing, for each pixel, which part of it each shape covers, not only
+    how much.
 
 **Lines along paths** (`pdf/content`, `render/stroke`, `render/renderer`). `S` draws a line
 along the path in the stroke colour, `s` closes the path first, and `B`, `b`, `B*` and `b*`
@@ -915,10 +981,29 @@ is decided here:
   find-as-you-type will want it. A hit starts no earlier than where the one before ended.
 - *Across a line break.* A space in the needle matches a line break on the page, so two
   words are found where the line turns between them, and the hit then has a stretch on
-  each line. A word that the page divides with a hyphen at the end of a line is not put
-  together. The line that follows is the next one in reading order, also from the foot of
+  each line. The line that follows is the next one in reading order, also from the foot of
   one column to the head of the next, however the page draws its lines; where the reading
   order could not be told (see above), it is the line the page draws next.
+- *A word divided at the end of a line* (`lineEndHyphens`, `matchEnd`). A page that sets
+  `compres-` at the end of one line and `sion` at the start of the next has the word
+  `compression`, and a search for it has to find it there. The text is left as the page
+  has it, hyphen and line break; it is the comparison that passes over them. A hyphen
+  that ends a line, with a letter straight before it and a letter first on the next
+  line, may be a division: the needle is then also matched with the hyphen and the line
+  break left out. Nothing on the page tells such a hyphen from the one in a word that
+  is written with it (`well-`, `known`), so both readings are tried at every such
+  place, each by itself: `well-known` finds it with the line break left out and the
+  hyphen kept, `wellknown` finds it too, which costs a needless hit for a word nobody
+  writes that way, and one needle can pass several line ends, each in its own way.
+  With a figure either side (`pages 3-`, `5`) the hyphen is kept and only the line
+  break may go: `3-5` finds it and `35` does not. The hyphen of the keyboard, the soft
+  hyphen (U+00AD) and the hyphen proper (U+2010) count; a dash with a space before it,
+  a hyphen followed by a space within a line, and a hyphen that starts a line do not.
+  The hit runs from the first letter to the last, with a stretch on each line, the
+  hyphen in the first; its text is the page's, `compres- sion`. The next line is the
+  next in reading order, as above, so a word divided between the foot of one column
+  and the head of the next is found; one divided between two pages is not, since a
+  page is searched by itself.
 - *A short word with its letters apart.* Extraction takes letters set apart for a word only
   from six letters on (five gaps alike), so a shorter one is single letters in the text:
   `w o r d`. A needle without a space is therefore also looked for in that form, where
@@ -1042,7 +1127,11 @@ open.
   to 5.6 (4 point type at 100 dots per inch), and the rasterizer must agree to 0.08 of a pixel
   everywhere and to 0.4% over the whole font, 0.6% at the two smallest sizes. `test_render`
   has bars a third and a twentieth of a pixel thick at 23 heights in a row of pixels, which
-  must have the same ink at each.
+  must have the same ink at each, and sweeps several shapes as one: rectangles that meet
+  across and down, triangles that share a slanted edge and a hundred strips 0.07 of a
+  pixel high are covered whole between them, shapes wound in opposite directions do not
+  cancel, each is inside by its own rule, and a shape added forty times is the shape
+  once.
 - `tests/truetype_drawing_with_ghostscript.py` compares pictures with Ghostscript's. Its
   text is fitted to the pixel grid, so for the comparison glyph by glyph it is made to fill
   each glyph's outline as a shape (`charpath fill`, with the fill counted by pixel middles):
@@ -1065,7 +1154,15 @@ open.
   the star with the area of its pentagon); seven paths of curves with loops, cusps and
   overlaps agree at three sizes and by both rules, pixel by pixel, with the winding of the
   path tried at 144 points in each pixel; text and shapes cover each other in order; a shape is clipped by text; and shapes
-  a hundred million points across cover what they should.
+  a hundred million points across cover what they should. Shapes of one colour that meet
+  inside a pixel: two bars side by side and one above the other, two triangles of a
+  square and a line along the edge of a fill have no lighter pixel between them and are,
+  pixel for pixel, the one path of both pieces; a shape painted twice, or three thousand
+  times (which is past the bound on finding groups), is the shape painted once; shapes
+  that share no pixel have the greys they had; a bar of another colour, text, and a
+  shape under another clip keep their place in the paint order; and a page of squares
+  that meet with lines across them, drawn in parts of 41 by 37 pixels as tiles are, is
+  the page drawn whole.
 - `test_lines` does the same for lines. As numbers: what `S`, `s`, `B` and `b` put in the
   display list, with the width, the matrix and the kind of corner of the moment, and what is
   counted when a file asks for dashes, other ends or another limit. As pixels: level, upright and slanted lines have the ink
@@ -1100,7 +1197,11 @@ open.
   pixels, 0.4% and 0.6%; drawn with pointed corners throughout, 13 of the 16 that are round
   or cut off would be outside the limits.
   Ghostscript is told to count a pixel as inside by its middle, not to move lines onto whole
-  pixels, and to convert CMYK by the plain formula. For the row of fine detail the limits are
+  pixels, and to convert CMYK by the plain formula. The CMYK disc of the first page and
+  the CMYK line of the third are a dark blue with black in it, so that the rule for CMYK
+  is compared as well: with the black multiplied in, those two groups have 5% and 3%
+  less ink than Ghostscript's and are outside the limits (`test_content` has the rule
+  as numbers, for text, fills and lines). For the row of fine detail the limits are
   wide (2 pixels, 12%, 25%), because a bar thinner than the sixteenth of a pixel that
   Ghostscript tries gets no ink from it, or too much; that such shapes are right is what the
   unit tests say. The three shapes of the first page with text across them or clipped by text
@@ -1114,7 +1215,11 @@ open.
   halves swapped, words from right to left, a word set into a line afterwards, the same at
   an angle, text drawn twice, and what must stay as drawn (text over text, pieces too far
   apart, a raised figure, two columns). A word of four letters set apart is found, and
-  single letters that are no word are not.
+  single letters that are no word are not. A word divided at the end of a line is found
+  by the word, by a part of it across the division and with words around it, with its
+  place on both lines; a word written with a hyphen by either spelling, a range of
+  figures only with its hyphen, three lines in one hit; and a hyphen within a line, a
+  dash at the end of one and a line without a hyphen join nothing.
   `find` is run on files of several pages, on files with pages whose content is missing
   and on one with a font that has no map.
 - `test_reading` covers the reading order. `tools/pdfwriter` sets a page of an article as a
@@ -1129,7 +1234,7 @@ open.
   drawn by rows and one drawn by columns, two blocks that give no sign of being columns
   (the test fails when they are sorted by height), text up the margin. `find` is checked
   to follow a sentence from the foot of one column to the head of the next on pages drawn
-  out of order. A page of 24,000 pieces and one of 6,000 lines in no order must come out
+  out of order, and to find a word divided between the two. A page of 24,000 pieces and one of 6,000 lines in no order must come out
   whole, and 300 pages of words put down by chance, at any place and angle and through
   matrices with numbers too large to work with, must neither crash nor hang nor gain a
   character (this is the test that showed the words lost to "drawn twice"). A page with a
@@ -1160,7 +1265,11 @@ open.
   is in the frame; that scrolling moves the picture by exactly as many rows and stops at
   both ends; which page is the current one; what the line steps and the windowfuls move by,
   and that a window a page fills moves by whole pages; that the place is kept when the
-  window changes size or the zoom changes; and that what is around the window is prepared
+  window changes size or the zoom changes, as the row the window is then at and as a line
+  of text that is still whole in its top rows at five sizes; that a window dragged
+  narrower a pixel at a time, at page 200 of 400, is where one change of size puts it,
+  and dragged back, or back and forth by a corner, is at the row and the pixels it
+  started from; and that what is around the window is prepared
   when idle. For fit width: that all pages have the scale of the widest; that a page four
   windows high comes by row for row, a windowful at a time, each row equal to that of the
   page drawn whole, across the place where two tiles meet; and that of two pages 18,259

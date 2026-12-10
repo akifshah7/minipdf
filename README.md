@@ -267,7 +267,8 @@ from a font program the file embeds. `find WORD` looks through the whole documen
 every place that has the word, in capitals or small letters: the page, where on it the hit
 starts, how long it is and its text. It goes by the text as it stands on the page, so a word
 is found also where the file draws it letter by letter, with its letters apart, or in pieces
-out of order.
+out of order, and where the page divides it with a hyphen at the end of a line (`compres-`,
+`sion`).
 
 `text` and `find` read a page in the order it is read in, not the order the file draws it
 in: text in columns column by column, and a page from the top down, also where the file

@@ -99,8 +99,8 @@ public:
     long long scrollLeft() const { return scrollX_; }
     long long scrollLeftLimit() const;
 
-    // Keeps the place in the document: the current page is as far through
-    // the window's top afterwards as it was before.
+    // Keeps the place in the document: what was in the top row of the
+    // window is there afterwards, at whatever size the pages then have.
     void setViewport(int width, int height);
     int viewportWidth() const { return viewW_; }
     int viewportHeight() const { return viewH_; }
@@ -207,11 +207,15 @@ private:
     // position that brings a point there (within the ends of the document).
     Spot spotAt(int x, int y) const;
     void putSpotAt(const Spot& spot, int x, int y);
+    // How far down the document a row of the column is, and the row that is
+    // so far down it: `fx` and `dx` are not used.
+    Spot spotInRow(long long row) const;
+    long long rowOf(const Spot& spot) const;
     int mostVisiblePage() const;
-    // How far the top of the window is through the current page and the gap
-    // after it, and the scroll position that is as far through them.
-    double placeInPage() const;
-    void restorePlace(double through);
+    // What is in the top row of the window, to be kept there while the pages
+    // change size; and the pages laid out anew with it put back.
+    Spot placeAtTop() const;
+    void restorePlace(const Spot& top);
     std::string noteFor(int index);
     const Rendered& rendered(Tile tile);
     const Rendered* findRendered(Tile tile) const;
@@ -242,6 +246,13 @@ private:
     // out again lead back to exactly where they started.
     Spot zoomSpot_;
     long long zoomSpotScroll_ = -1, zoomSpotScrollX_ = -1;
+    // The same for the top row of the window, which is what a change of the
+    // window's size or of the fitting keeps: the point last kept there, and
+    // where that left the window. A window that is dragged changes size a
+    // pixel at a time, and each time the place is rounded to a whole row;
+    // worked out again from that row every time, it would wander off.
+    Spot topSpot_;
+    long long topSpotScroll_ = -1;
     int inView_ = 1;              // pages in the last frame
     int viewW_ = 800, viewH_ = 1000;
     bool dirty_ = true;

@@ -71,6 +71,7 @@ bool Viewer::open(const std::string& path, std::string* error) {
     contents_.clear();
     rendered_.clear();
     scrollX_ = 0;
+    topSpotScroll_ = -1;
     if (zoom_ == Zoom::Stepped) zoom_ = Zoom::FitWidth;   // steps are from a scale of the document before
     widest_ = longest_ = 1;
     for (int i = 0; i < pageCount(); ++i) {
@@ -258,33 +259,38 @@ void Viewer::setViewport(int width, int height) {
     height = std::clamp(height, 1, 16384);
     if (width == viewW_ && height == viewH_) return;
     // The pages change size with the window.
-    const double through = placeInPage();
+    const Spot top = placeAtTop();
     zoomSpotScroll_ = -1;   // the middle of the window is another point now
     viewW_ = width;
     viewH_ = height;
-    restorePlace(through);
+    restorePlace(top);
     dirty_ = true;
 }
 
 void Viewer::setZoom(Zoom zoom) {
     if (zoom == zoom_) return;
-    const double through = placeInPage();
+    const Spot top = placeAtTop();
     zoom_ = zoom;
-    restorePlace(through);
+    restorePlace(top);
     dirty_ = true;
 }
 
-double Viewer::placeInPage() const {
-    if (!doc_) return 0;
-    const Place& place = places_[static_cast<size_t>(page_)];
-    return static_cast<double>(scroll_ - topAligned(page_)) / (place.h + kGap);
+// While the window has not been scrolled since its size last changed, the
+// point kept then is the one to keep, not the one that rounding to a whole
+// row and the ends of the document have left in the top row: so the many
+// sizes a dragged window goes through lead where one change would, and back
+// to the row they started from.
+Viewer::Spot Viewer::placeAtTop() const {
+    if (!doc_) return {};
+    return scroll_ == topSpotScroll_ ? topSpot_ : spotInRow(scroll_);
 }
 
-void Viewer::restorePlace(double through) {
+void Viewer::restorePlace(const Spot& top) {
     if (!doc_) return;
     layOut();
-    const Place& place = places_[static_cast<size_t>(page_)];
-    scroll_ = std::clamp(topAligned(page_) + std::llround(through * (place.h + kGap)), 0LL, scrollLimit());
+    scroll_ = std::clamp(rowOf(top), 0LL, scrollLimit());
+    topSpot_ = top;
+    topSpotScroll_ = scroll_;
 }
 
 void Viewer::zoomBy(int steps) {
@@ -312,6 +318,7 @@ void Viewer::zoomBy(int steps) {
     putSpotAt(zoomSpot_, viewW_ / 2, viewH_ / 2);
     zoomSpotScroll_ = scroll_;
     zoomSpotScrollX_ = scrollX_;
+    topSpotScroll_ = -1;    // the pages have another size, so the same row is another place
     // The current page stays the current page while any of it is in the window.
     int first, last;
     pagesInView(first, last);
@@ -319,9 +326,8 @@ void Viewer::zoomBy(int steps) {
     dirty_ = true;
 }
 
-Viewer::Spot Viewer::spotAt(int x, int y) const {
+Viewer::Spot Viewer::spotInRow(long long row) const {
     Spot spot;
-    const long long row = windowTop() + y;
     // The page the row is in, or else the nearer of the two it is between.
     const auto below = std::partition_point(places_.begin(), places_.end(),
                                             [&](const Place& place) { return place.top + place.h <= row; });
@@ -340,7 +346,18 @@ Viewer::Spot Viewer::spotAt(int x, int y) const {
     } else {
         spot.fy = static_cast<double>(row - place.top) / place.h;
     }
-    const long long left = pageX(page);
+    return spot;
+}
+
+long long Viewer::rowOf(const Spot& spot) const {
+    const Place& place = places_[static_cast<size_t>(spot.page)];
+    return place.top + std::llround(spot.fy * place.h) + spot.dy;
+}
+
+Viewer::Spot Viewer::spotAt(int x, int y) const {
+    Spot spot = spotInRow(windowTop() + y);
+    const Place& place = places_[static_cast<size_t>(spot.page)];
+    const long long left = pageX(spot.page);
     if (x < left) {
         spot.dx = x - left;
     } else if (x >= left + place.w) {
@@ -354,7 +371,7 @@ Viewer::Spot Viewer::spotAt(int x, int y) const {
 
 void Viewer::putSpotAt(const Spot& spot, int x, int y) {
     const Place& place = places_[static_cast<size_t>(spot.page)];
-    scroll_ = std::clamp(place.top + std::llround(spot.fy * place.h) + spot.dy - y, 0LL, scrollLimit());
+    scroll_ = std::clamp(rowOf(spot) - y, 0LL, scrollLimit());
     scrollX_ = std::clamp((columnWidth_ - place.w) / 2 + std::llround(spot.fx * place.w) + spot.dx - x, 0LL,
                           scrollLeftLimit());
 }

@@ -389,10 +389,14 @@ private:
         s_.strokeIsPattern = false;
     }
 
+    // PDF's rule from DeviceCMYK to DeviceRGB: the black is added to each of
+    // the three inks, and what an ink then lacks of 1 is the light it lets
+    // through. (Multiplying the black in, (1 - c)(1 - k), is lighter wherever
+    // an ink and the black are both there.)
     static Color cmyk(const double* v) {
-        const double k = 1 - std::clamp(v[3], 0.0, 1.0);
-        return {toByte((1 - std::clamp(v[0], 0.0, 1.0)) * k), toByte((1 - std::clamp(v[1], 0.0, 1.0)) * k),
-                toByte((1 - std::clamp(v[2], 0.0, 1.0)) * k)};
+        const double k = std::clamp(v[3], 0.0, 1.0);
+        auto light = [k](double ink) { return toByte(1 - std::min(1.0, std::clamp(ink, 0.0, 1.0) + k)); };
+        return {light(v[0]), light(v[1]), light(v[2])};
     }
 
     // sc/scn and SC/SCN give components in the current colour space. Colour

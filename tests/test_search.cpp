@@ -431,3 +431,112 @@ TEST(find_text_finds_a_short_word_set_with_its_letters_apart) {
     CHECK_EQ(extractText(contentOf(longer).list), std::string("chapter\n"));
     CHECK_EQ(hitsIn(longer, U"chapter").size(), size_t(1));
 }
+
+TEST(find_text_finds_a_word_divided_at_the_end_of_a_line) {
+    // Helvetica: "a " is 8.34 wide, "compres" 38.34, the hyphen 3.33, "sion" 18.34.
+    const char* const divided = "BT /F1 10 Tf 72 700 Td (a compres-) Tj 0 -14 Td (sion here) Tj ET";
+    const PageContent c = contentOf(divided);
+    CHECK_EQ(extractText(c.list), std::string("a compres-\nsion here\n"));   // the text is as the page has it
+    std::vector<TextHit> hits = findText(c.list, pageText(c.list), U"Compression");
+    CHECK_EQ(hits.size(), size_t(1));
+    if (hits.size() == 1) {
+        // From the c to the n, the hyphen and the line break included, with
+        // a stretch on each line: the first has the hyphen in it.
+        CHECK_EQ(hits[0].begin, size_t(2));
+        CHECK_EQ(hits[0].end, size_t(15));
+        CHECK_EQ(hits[0].lines.size(), size_t(2));
+        if (hits[0].lines.size() == 2) {
+            CHECK_NEAR(hits[0].lines[0].x, 72 + 8.34, 1e-6);
+            CHECK_NEAR(hits[0].lines[0].y, 700, 1e-9);
+            CHECK_NEAR(hits[0].lines[0].dx, 38.34 + 3.33, 1e-6);
+            CHECK_NEAR(hits[0].lines[1].x, 72, 1e-9);
+            CHECK_NEAR(hits[0].lines[1].y, 686, 1e-9);
+            CHECK_NEAR(hits[0].lines[1].dx, 18.34, 1e-6);
+        }
+    }
+    // Part of the word across the division, and words around it.
+    CHECK_EQ(hitsIn(divided, U"press").size(), size_t(1));
+    CHECK_EQ(hitsIn(divided, U"a compression here").size(), size_t(1));
+    // With the hyphen, as the page has it, with or without the line break.
+    CHECK_EQ(hitsIn(divided, U"compres-sion").size(), size_t(1));
+    CHECK_EQ(hitsIn(divided, U"compres- sion").size(), size_t(1));
+    CHECK_EQ(hitsIn(divided, U"compres-").size(), size_t(1));
+    CHECK_EQ(hitsIn(divided, U"-sion").size(), size_t(1));
+    // Either half by itself is one hit on one line, as it was.
+    hits = hitsIn(divided, U"compres");
+    CHECK_EQ(hits.size(), size_t(1));
+    if (hits.size() == 1) CHECK_EQ(hits[0].lines.size(), size_t(1));
+    CHECK_EQ(hitsIn(divided, U"sion").size(), size_t(1));
+    // The halves are not two words, and nothing else is put in between them.
+    CHECK(hitsIn(divided, U"compres sion").empty());
+    CHECK(hitsIn(divided, U"compresssion").empty());
+    CHECK(hitsIn(divided, U"compresion").empty());
+
+    // Whole and divided on one page, in the order of the page; a hit starts
+    // no earlier than where the one before it ended.
+    hits = hitsIn("BT /F1 10 Tf 72 700 Td (No compression. Compres-) Tj 0 -14 Td (sion, compres-) Tj 0 -14 Td (sion.) Tj ET",
+                  U"compression");
+    CHECK_EQ(hits.size(), size_t(3));
+    if (hits.size() == 3) {
+        CHECK_EQ(hits[0].lines.size(), size_t(1));
+        CHECK_EQ(hits[1].lines.size(), size_t(2));
+        CHECK_EQ(hits[2].lines.size(), size_t(2));
+        CHECK(hits[0].end <= hits[1].begin && hits[1].end <= hits[2].begin);
+        CHECK_NEAR(hits[2].lines[0].y, 686, 1e-9);
+    }
+    // In capitals, where the next line starts with one.
+    CHECK_EQ(hitsIn("BT /F1 10 Tf 72 700 Td (COMPRES-) Tj 0 -14 Td (SION) Tj ET", U"compression").size(), size_t(1));
+
+    // A word that is written with a hyphen is found as it is written when
+    // the line ends at its hyphen, and, since nothing on the page tells
+    // that hyphen from a division, without it as well.
+    const char* const joined = "BT /F1 10 Tf 72 700 Td (a well-) Tj 0 -14 Td (known compres-) Tj 0 -14 Td (sion) Tj ET";
+    CHECK_EQ(hitsIn(joined, U"well-known").size(), size_t(1));
+    CHECK_EQ(hitsIn(joined, U"wellknown").size(), size_t(1));
+    // One hit can pass two line ends, each in its own way.
+    hits = hitsIn(joined, U"a well-known compression");
+    CHECK_EQ(hits.size(), size_t(1));
+    if (hits.size() == 1) CHECK_EQ(hits[0].lines.size(), size_t(3));
+
+    // Figures either side of the hyphen are a range, which keeps its hyphen.
+    const char* const range = "BT /F1 10 Tf 72 700 Td (pages 3-) Tj 0 -14 Td (5 and 12) Tj ET";
+    CHECK_EQ(hitsIn(range, U"3-5").size(), size_t(1));
+    CHECK(hitsIn(range, U"35").empty());
+    CHECK(hitsIn(range, U"pages 35").empty());
+
+    // What is no division: a hyphen and a space within a line, a dash that
+    // stands by itself at the end of a line, a hyphen that starts the next
+    // line, and a line that ends without one.
+    CHECK(hitsIn("BT /F1 10 Tf 72 700 Td (re- enter) Tj ET", U"reenter").empty());
+    CHECK(hitsIn("BT /F1 10 Tf 72 700 Td (re- enter) Tj ET", U"re-enter").empty());
+    const char* const dash = "BT /F1 10 Tf 72 700 Td (the end -) Tj 0 -14 Td (start again) Tj ET";
+    CHECK(hitsIn(dash, U"endstart").empty());
+    CHECK(hitsIn(dash, U"end-start").empty());
+    CHECK_EQ(hitsIn(dash, U"end - start").size(), size_t(1));
+    CHECK(hitsIn("BT /F1 10 Tf 72 700 Td (the end) Tj 0 -14 Td (-start again) Tj ET", U"endstart").empty());
+    CHECK(hitsIn("BT /F1 10 Tf 72 700 Td (compres) Tj 0 -14 Td (sion) Tj ET", U"compression").empty());
+
+    // The soft hyphen and the hyphen proper divide a word like the hyphen
+    // of the keyboard, and a needle's hyphen finds either at a line end.
+    const char* const fonts =
+        "/FH << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /BaseEncoding /WinAnsiEncoding "
+        "/Differences [174 /sfthyphen /uni2010] >> >> ";
+    const char* const soft = "BT /FH 10 Tf 72 700 Td (compres\\256) Tj 0 -14 Td (sion or compres\\257) Tj 0 -14 Td (sion) Tj ET";
+    const PageText softText = pageText(contentOf(soft, fonts).list);
+    CHECK(softText.text.find(U'\u00AD') != std::u32string::npos);
+    CHECK(softText.text.find(U'\u2010') != std::u32string::npos);
+    CHECK_EQ(hitsIn(soft, U"compression", fonts).size(), size_t(2));
+    CHECK_EQ(hitsIn(soft, U"compres-sion", fonts).size(), size_t(2));
+}
+
+TEST(script_finds_a_word_divided_at_the_end_of_a_line) {
+    const ScriptResult r = scriptOn("search_divided.pdf",
+                                    pagesPdf({"BT /F1 10 Tf 72 700 Td (Under compression, or after compres-) Tj "
+                                              "0 -14 Td (sion, the file is small.) Tj ET"}),
+                                    "find compression");
+    CHECK(r.ok);
+    CHECK(r.out.find("\"compression\"\n") != std::string::npos);
+    // The hit's text is the page's: the hyphen, and the line break as a space.
+    CHECK(r.out.find("\"compres- sion\"  (over 2 lines)\n") != std::string::npos);
+    CHECK(r.out.find("2 hits on 1 page") != std::string::npos);
+}

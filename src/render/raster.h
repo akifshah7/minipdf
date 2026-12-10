@@ -23,6 +23,12 @@ namespace minipdf {
 // out, and a band is at most an eighth of a pixel high.) Because the winding
 // number is real, shapes that overlap (as the pieces of a stroked line do)
 // fill exactly as their union.
+//
+// Several shapes can be swept as one (nextShape): each is inside by its own
+// rule, and a place is covered when it is inside any of them. Two shapes
+// that meet along an edge inside a pixel then cover that pixel between
+// them, where painting one after the other leaves some of what is under
+// them showing through.
 class Rasterizer {
 public:
     void clear();
@@ -33,6 +39,10 @@ public:
     void lineTo(double x, double y);
     void closePath();
     void addPolygon(const Point* points, int count);
+    // What is added from here on is a shape of its own, inside by this
+    // rule; the rule given to begin() then counts for nothing. Without a
+    // call, everything added is one shape.
+    void nextShape(bool evenOdd);
 
     bool empty() const { return edges_.empty(); }
 
@@ -51,16 +61,21 @@ private:
         double x0, y0, x1, y1;  // y0 < y1
         double slope;           // dx/dy
         int dir;                // +1 when drawn downwards, -1 upwards
+        int shape;              // which of the shapes it is an edge of
     };
     struct Crossing {
         double x;
         int dir;
+        int edge;   // into edges_
     };
 
     void addEdge(double xa, double ya, double xb, double yb);
     void addSpan(double xa, double xb, float weight, int& lo, int& hi);
+    void sweepShapes(double sy, float weight, int& lo, int& hi);
 
     std::vector<Edge> edges_;
+    std::vector<char> shapeRules_;   // for each shape begun by nextShape, whether it is even-odd
+    std::vector<int> windings_;      // of each shape, along the line being swept
     double startX_ = 0, startY_ = 0, curX_ = 0, curY_ = 0;
     bool open_ = false;
     bool banded_ = false;

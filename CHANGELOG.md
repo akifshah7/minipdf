@@ -37,7 +37,7 @@ columns, after the one on reading order). Two things found on the way are not do
 have an entry each under Known problems and a line in the plan: a wide figure with no
 line across the columns is not seen, and a line that sticks out into a narrow gutter
 cuts the columns in two.
-The latest session, of 2026-12-09 by this machine's clock, went through files as they
+A session of 2026-12-09 by this machine's clock went through files as they
 arrive damaged or odd, one kind at a time, each tried on the sample book of 20 pages and
 compared with the sound book page by page, in a script and in the window. Six kinds
 already read as they should and were left alone: the book cut in half (its first ten
@@ -49,11 +49,33 @@ page's text where the stream length is wrong, the catalog named among the pages 
 its own page tree, and an update that is cut off, which now goes back to the copy before
 (the entries under Changed from the one on the `%PDF` header to the one on object
 streams). One thing is new: locked files with RC4 and an empty user password open (the
-last entry under **Reading files**, `mkpdf --lock` under **Test tools**, the last entry
-under Changed).
+last entry under **Reading files**, `mkpdf --lock` under **Test tools**, the entry on
+encrypted files under Changed).
 What was found and left as it is has an entry each under Known problems, from the one on
 a file that is cut off to the one on stream lengths, and the two that can be put right
 have a line in the plan in `FEATURES.md`.
+
+The latest session, of 2026-12-09 and 2026-12-10, put right four things that were
+wrong in use, each of them made to happen first and then mended, with a test that
+fails without the change:
+- A window that is dragged to another size keeps its place, where the line at its top
+  used to drift out of it (the entry on a resized window under Changed, and the
+  sentence on one in the entry on zoom under Known problems).
+- `find` finds a word that the page divides with a hyphen at the end of a line, which it
+  used to pass over (in the entry on `find` under **Viewer**, and in the one on search
+  under Known problems).
+- CMYK colours with black in them are as dark as PDF's rule makes them, where they came
+  out pale (the entry on CMYK under Changed, and the one under Known problems).
+- Two bars of one colour that touch no longer have a pale line between them (the last
+  entry under Changed; what is left of such seams is in the entry on lines under Known
+  problems).
+
+What was found on the way and left as it is has a line each in the plan in
+`FEATURES.md`: the current page is not worked out again after a resize, a word divided
+between two pages is not found, CMYK does not go through a colour profile, shapes of
+two colours that meet still show a seam, and each tile of a page with many shapes makes
+all its lines into their pieces again. There are eight more unit tests, 301 in all.
+
 Nothing has been released, and the only PDF files from elsewhere it has been tried on
 here are two small ones from ImageMagick and a few pages from Ghostscript, some of them
 locked. Locked datasheets from elsewhere are reported to open with it; they are not on
@@ -146,7 +168,10 @@ this machine.
   and its text, and then how many hits there are. The word is found inside longer words as
   well; several words in quotes are found also across a line break. A word is found
   however its line is drawn: letter by letter, in pieces out of order, or, for a short
-  word, with its letters set apart (`w o r d`). It says how many
+  word, with its letters set apart (`w o r d`). A word that the page divides with a
+  hyphen at the end of a line (`compres-`, `sion`) is found by the word, with the hit on
+  both lines, and a word written with a hyphen where the line ends at the hyphen. It says
+  how many
   characters it could not search because their font does not say what they are. Where a
   page cannot be shown, the hits of the other pages are printed and the script ends with
   the reason and exit status 1.
@@ -278,7 +303,7 @@ this machine.
   agree to 0.01 pt) and checks the font tables in the source against Ghostscript's fonts. On
   the page with stray bytes in its strings the two pass over the same 30 places and agree on
   all 1413 glyphs of the page.
-- 293 unit tests and 147 end-to-end runs under `ctest`, among them 80,000 randomly damaged
+- 301 unit tests and 147 end-to-end runs under `ctest`, among them 80,000 randomly damaged
   files and 6,000 randomly damaged fonts that must neither crash nor hang; a sanitizer build
   (`-DMINIPDF_SANITIZE=ON`). The tests
   compare the Flate code with zlib where zlib is installed. That is the only use of zlib, and
@@ -411,6 +436,38 @@ this machine.
   the message starts as before, `the file is password-protected (encrypted)`, and goes on
   to say what stands in the way: a user password, a kind of encryption that is not read
   (with its `/V` and `/R`), another security handler, or a dictionary that cannot be read.
+- A window that is resized keeps what is in its top row there, exactly: the page that row
+  is in and how far down the page, where it kept how far the top was through the current
+  page and the gap after it, which let the line at the top slip by about a line when the
+  size changed a lot. And the place no longer drifts while a window is dragged. Every
+  pixel the edge passes is a new size, each rounded the place to a whole row, and the
+  next started from that row: dragging the window of the 400-page book from 717 pixels
+  wide to 380 at page 200 moved the text up by five lines, out of the top of the window,
+  and after a drag back and forth it was not back where it started. The point kept is now remembered until
+  the window is scrolled, as the point of a zoom step is, so the sizes on the way lead
+  where one change of size would, and dragging back leads to the very row it started
+  from. Changing between fit width and fit page keeps the place the same way.
+- CMYK colours (`k`, `K`, and four numbers to `sc` and `SC`) become RGB by PDF's rule,
+  1 - min(1, c + k) for each of the three inks, where the black was multiplied in,
+  (1 - c)(1 - k). A colour with black and another ink in it was too light: the dark blue
+  `1 0.7 0.1 0.5 k` came out #002673 where the rule, and Ghostscript with
+  `-dUseFastColor`, give #000066. Colours without black, and black alone, are what they
+  were. The CMYK disc of `mkpdf shapes` and the CMYK line of `mkpdf lines` are now that
+  dark blue (they were `0.9 0.1 0 0 k`), so that the comparison with Ghostscript's
+  pictures sees the rule; `docs/shapes/shapes-sample.png` and `lines-sample.png` are
+  drawn again.
+- Shapes of one colour that meet have no pale line between them. Two bars that touch
+  along an edge inside a pixel each cover part of that pixel, and painted one after the
+  other they let the paper show through: between two bars of #000066 that meet three
+  quarters of the way into a pixel, that pixel came out #303082. Shapes that follow one another
+  in the paint order in one colour and under one clip, fills and lines alike, are now
+  painted as one where their pixels touch: the rasterizer sweeps several shapes
+  together, each inside by its own rule, and covers what is inside any of them once
+  (`Rasterizer::nextShape`, `ShapePainter::paintRun`). They come out, pixel for pixel,
+  as the one path of all their pieces would. A shape painted twice no longer has darker
+  edges than painted once. Shapes that share no pixel are painted as before, and the
+  sample pages have not changed in any pixel. A filled shape that reaches no pixel of a
+  tile is now passed over before its path is made into polygons.
 
 ### Known problems
 
@@ -501,28 +558,34 @@ this machine.
 - Lines have PDF's default ends and limit for pointed corners only, and are never dashed
   (`J`, `M` and `d` are read and not followed); line settings in the extended graphics state
   (`gs`) are not read. Clipping paths are not applied, nor are patterns, shadings and
-  transparency drawn. Two shapes that meet along an edge inside a pixel show a faint seam.
-- CMYK colours with black in them come out too light: `k` and `K` use (1 - c)(1 - k) where
-  PDF's plain rule is 1 - min(1, c + k).
+  transparency drawn. Shapes of two colours that meet along an edge inside a pixel show a
+  faint seam, and so do shapes of one colour with something else painted between them.
+- CMYK colours are turned into RGB by PDF's plain rule, not through a colour profile, so
+  they are purer than in a viewer that manages colour: `1 0.7 0.1 0.5 k` is #000066 here
+  and #00305F in Ghostscript as it comes.
 - The tests have to run one after another: the comparisons of text with Ghostscript write
   the same file, and under `ctest -j8` two to four of them fail. The unit tests take about
   two minutes, 70 seconds of them in one test of filled curves.
 - Search is the `find` command of the script mode and nothing else: the window has no way
   to type a word, no highlights and no next hit. It takes capitals and small letters as
   the same but not accented and plain ones, finds the word inside longer words with no
-  way to ask for whole words, does not put together a word divided at the end of a line,
+  way to ask for whole words, takes a hyphen at the end of a line for a division and for
+  part of the word alike (`wellknown` finds `well-` and `known`), does not find a word
+  divided between two pages,
   and reads every page of the document for every search (about two and a half seconds for
   3000 pages).
 - Images, form XObjects and text in Type 3 fonts are not drawn. Embedded CFF and
   Type 1 fonts are not read, and their text shows in the built-in font.
 - Zoom is by the keyboard only, in fixed steps, about the middle of the window: no Ctrl
   and wheel about the mouse, no actual size, and nothing in the window says what the zoom
-  is. A stepped zoom does not follow the window when it is resized. Fit width takes its
+  is. A stepped zoom does not follow the window when it is resized. A resized window
+  keeps what is at its top, so one made wider loses what was in its lower part off the
+  bottom. Fit width takes its
   scale from the widest page of the document, so one wide page makes all the others
   small. Scrolling is by wheel and keys only (no scroll bar, no dragging). What comes
   into view before it was prepared is drawn on the main thread and holds up that frame,
-  and each tile of a large page with many shapes makes all the page's paths into polygons
-  again. Zoomed in, the pictures kept take two to three times the memory they take at the
+  and each tile of a large page with many shapes makes all its lines, and the fills near
+  the tile, into polygons again. Zoomed in, the pictures kept take two to three times the memory they take at the
   fitted width (40 MB for 16 in a window of 800 by 1000).
 - The fonts a document has loaded, each with its unpacked program, and the objects it has
   read stay in memory until the file is closed. The page pictures, the parsed pages, the

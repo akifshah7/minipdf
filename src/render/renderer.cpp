@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 
 #include "font/metrics.h"
 #include "render/flatten.h"
@@ -312,23 +313,173 @@ bool sound(const Point* points, size_t count, bool& far) {
 // Paints the shapes of a page: fills, and lines along paths.
 class ShapePainter {
 public:
-    void paintShape(const pdf::Shape& shape, const Matrix& toDevice, Pixmap& dst, const std::vector<uint8_t>* mask,
-                    std::vector<uint8_t>& scratch) {
-        raster_.clear();
-        raster_.setBand(0, dst.h);
-        if (shape.stroked) addLine(shape, toDevice);
-        else addFill(shape, toDevice);
-        if (raster_.empty()) return;
-        const uint32_t color = shape.color.rgb();
-        // The pieces of a line overlap and all wind one way, so the
-        // non-zero rule fills each place they cover once.
-        raster_.begin(0, 0, dst.w, dst.h, shape.evenOdd && !shape.stroked);
-        int y, x, n;
-        const uint8_t* coverage;
-        while (raster_.nextRow(y, x, coverage, n)) paint(dst, {x, y, n, 1, coverage}, color, mask, scratch);
+    // Paints the shapes at the places `from` up to `to` of the paint order,
+    // which follow one another there in one colour and under one clip.
+    //
+    // Painted one after the other, two of them that meet along an edge
+    // inside a pixel would each cover part of that pixel and leave some of
+    // the paper showing: a pale line between two bars of one colour. Since
+    // they have one colour, the order they are painted in does not matter,
+    // and those that share a pixel are painted as one: the rasterizer
+    // sweeps them together and covers what is inside any of them, each
+    // place once. Shapes that share no pixel are painted by themselves as
+    // before, which gives the same pixels and costs less.
+    void paintRun(const pdf::DisplayList& list, size_t from, size_t to, const Matrix& toDevice, Pixmap& dst,
+                  const std::vector<uint8_t>* mask, std::vector<uint8_t>& scratch) {
+        run_.clear();
+        for (size_t at = from; at < to; ++at) {
+            const pdf::Shape& shape = list.shapes[list.order[at].index];
+            Member member{&shape, 0, 0, 0, 0, static_cast<int>(run_.size())};
+            if (pixelBox(shape, toDevice, member)) run_.push_back(member);
+        }
+        if (run_.empty()) return;
+        if (run_.size() > 1) groupByPixels();
+        // The members of a group one after the other, the groups in the
+        // order of their first members.
+        std::stable_sort(run_.begin(), run_.end(), [](const Member& a, const Member& b) { return a.group < b.group; });
+        const uint32_t color = run_.front().shape->color.rgb();
+        for (size_t i = 0; i < run_.size();) {
+            size_t end = i + 1;
+            int x0 = run_[i].x0, y0 = run_[i].y0, x1 = run_[i].x1, y1 = run_[i].y1;
+            for (; end < run_.size() && run_[end].group == run_[i].group; ++end) {
+                x0 = std::min(x0, run_[end].x0);
+                y0 = std::min(y0, run_[end].y0);
+                x1 = std::max(x1, run_[end].x1);
+                y1 = std::max(y1, run_[end].y1);
+            }
+            const size_t begin = i;
+            i = end;
+            if (x1 <= 0 || y1 <= 0 || x0 >= dst.w || y0 >= dst.h) continue;   // nowhere on this picture
+            raster_.clear();
+            raster_.setBand(0, dst.h);
+            for (size_t k = begin; k < end; ++k) {
+                const pdf::Shape& shape = *run_[k].shape;
+                // The pieces of a line overlap and all wind one way, so the
+                // non-zero rule fills each place they cover once.
+                if (end - begin > 1) raster_.nextShape(shape.evenOdd && !shape.stroked);
+                if (shape.stroked) addLine(shape, toDevice);
+                else addFill(shape, toDevice);
+            }
+            if (raster_.empty()) continue;
+            const pdf::Shape& first = *run_[begin].shape;
+            raster_.begin(0, 0, dst.w, dst.h, first.evenOdd && !first.stroked);
+            int y, x, n;
+            const uint8_t* coverage;
+            while (raster_.nextRow(y, x, coverage, n)) paint(dst, {x, y, n, 1, coverage}, color, mask, scratch);
+        }
     }
 
 private:
+    // A shape of a run with the pixels it can reach, x1 and y1 exclusive,
+    // and the group it is painted in.
+    struct Member {
+        const pdf::Shape* shape;
+        int x0, y0, x1, y1;
+        int group;
+    };
+
+    // The box of pixels a shape can touch. For a fill it is the box around
+    // the points of its path, which a curve stays within; for a line, the
+    // box around the pieces the line is made of. False for a shape with
+    // nothing to paint. It does not depend on which part of the page the
+    // picture is, so a page drawn in tiles has the same groups in each.
+    bool pixelBox(const pdf::Shape& shape, const Matrix& toDevice, Member& member) {
+        measured_ = {kFar, kFar, -kFar, -kFar};
+        if (shape.stroked) {
+            measuring_ = true;
+            addLine(shape, toDevice);
+            measuring_ = false;
+        } else {
+            for (const Point& point : shape.path.points) {
+                const Point p = toDevice.apply(point);
+                if (!std::isfinite(p.x) || !std::isfinite(p.y)) {
+                    measured_ = {-kFar, -kFar, kFar, kFar};   // not a place: anywhere
+                    break;
+                }
+                measure(p);
+            }
+        }
+        if (measured_.x1 < measured_.x0) return false;
+        auto pixel = [](double v) { return static_cast<int>(std::clamp(v, -kFar, kFar)); };
+        member.x0 = pixel(std::floor(measured_.x0));
+        member.y0 = pixel(std::floor(measured_.y0));
+        member.x1 = pixel(std::ceil(measured_.x1));
+        member.y1 = pixel(std::ceil(measured_.y1));
+        return true;
+    }
+
+    void measure(const Point& p) {
+        measured_.x0 = std::min(measured_.x0, p.x);
+        measured_.y0 = std::min(measured_.y0, p.y);
+        measured_.x1 = std::max(measured_.x1, p.x);
+        measured_.y1 = std::max(measured_.y1, p.y);
+    }
+
+    // Gives the members of the run that share a pixel, directly or through
+    // others, one group. The boxes are gone through from left to right, or
+    // from the top down where that keeps fewer of them side by side, each
+    // against those that reach as far as it starts. A run laid out so that
+    // this takes too long (thousands of shapes all across each other) is
+    // one group, which is right as well, only slower to paint.
+    void groupByPixels() {
+        const size_t count = run_.size();
+        parent_.resize(count);
+        std::iota(parent_.begin(), parent_.end(), 0);
+        auto find = [&](int i) {
+            while (parent_[static_cast<size_t>(i)] != i) {
+                parent_[static_cast<size_t>(i)] = parent_[static_cast<size_t>(parent_[static_cast<size_t>(i)])];
+                i = parent_[static_cast<size_t>(i)];
+            }
+            return i;
+        };
+        double across = 0, down = 0;
+        for (const Member& m : run_) {
+            across += m.x1 - m.x0;
+            down += m.y1 - m.y0;
+        }
+        const bool byRows = down < across;
+        auto low = [&](const Member& m) { return byRows ? m.y0 : m.x0; };
+        auto high = [&](const Member& m) { return byRows ? m.y1 : m.x1; };
+        sorted_.resize(count);
+        std::iota(sorted_.begin(), sorted_.end(), 0);
+        std::sort(sorted_.begin(), sorted_.end(), [&](int a, int b) {
+            const int la = low(run_[static_cast<size_t>(a)]), lb = low(run_[static_cast<size_t>(b)]);
+            return la != lb ? la < lb : a < b;
+        });
+        active_.clear();
+        size_t work = 0;
+        bool gaveUp = false;
+        for (const int index : sorted_) {
+            const Member& m = run_[static_cast<size_t>(index)];
+            size_t kept = 0;
+            for (const int other : active_) {
+                const Member& o = run_[static_cast<size_t>(other)];
+                if (high(o) <= low(m)) continue;   // ends before this one starts, and before all that follow
+                active_[kept++] = other;
+                const bool shared = byRows ? o.x0 < m.x1 && m.x0 < o.x1 : o.y0 < m.y1 && m.y0 < o.y1;
+                if (shared) parent_[static_cast<size_t>(find(other))] = find(index);
+            }
+            work += active_.size();
+            active_.resize(kept);
+            active_.push_back(index);
+            if (work > kGroupingWork) {
+                gaveUp = true;
+                break;
+            }
+        }
+        // A group is named by its first member, so the groups are in the
+        // order the page paints them in.
+        first_.assign(count, -1);
+        for (size_t i = 0; i < count; ++i) {
+            const int root = gaveUp ? 0 : find(static_cast<int>(i));
+            if (first_[static_cast<size_t>(root)] < 0) first_[static_cast<size_t>(root)] = static_cast<int>(i);
+            run_[i].group = first_[static_cast<size_t>(root)];
+        }
+    }
+
+    // How many pairs of boxes are looked at before a run is taken as one group.
+    static constexpr size_t kGroupingWork = 4000000;
+
     void addFill(const pdf::Shape& shape, const Matrix& toDevice) {
         for (std::vector<Point>& contour : flatten(shape.path, toDevice)) {
             bool far;
@@ -367,7 +518,11 @@ private:
             bool far;
             if (!sound(pieceBuffer_.data(), pieceBuffer_.size(), far)) return;
             if (far) clipToFar(pieceBuffer_, spare_);
-            addStrokePiece(raster_, pieceBuffer_.data(), static_cast<int>(pieceBuffer_.size()));
+            if (measuring_) {
+                for (const Point& p : pieceBuffer_) measure(p);
+            } else {
+                addStrokePiece(raster_, pieceBuffer_.data(), static_cast<int>(pieceBuffer_.size()));
+            }
         };
         const Join join = shape.join == pdf::LineJoin::Round ? Join::Round
                           : shape.join == pdf::LineJoin::Bevel ? Join::Bevel : Join::Miter;
@@ -384,6 +539,12 @@ private:
 
     Rasterizer raster_;
     std::vector<Point> spare_, pieceBuffer_;
+    std::vector<Member> run_;
+    std::vector<int> parent_, sorted_, active_, first_;
+    // While set, a line's pieces are not added to the rasterizer but
+    // measured: the box around them.
+    bool measuring_ = false;
+    Rect measured_;
 };
 
 }  // namespace
@@ -411,7 +572,19 @@ void drawDisplayList(const pdf::DisplayList& list, const Matrix& toDevice, Pixma
     for (size_t at = 0; at < list.order.size(); ++at) {
         const pdf::DisplayList::Item& item = list.order[at];
         if (item.kind == pdf::DisplayList::Item::Shape) {
-            if (item.index < list.shapes.size()) shapes.paintShape(list.shapes[item.index], toDevice, dst, clips.at(at), scratch);
+            if (item.index >= list.shapes.size()) continue;
+            // With the shapes that follow it in the same colour and under
+            // the same clip.
+            const pdf::Shape& shape = list.shapes[item.index];
+            size_t end = at + 1;
+            for (; end < list.order.size(); ++end) {
+                const pdf::DisplayList::Item& next = list.order[end];
+                if (next.kind != pdf::DisplayList::Item::Shape || next.index >= list.shapes.size()) break;
+                const pdf::Shape& other = list.shapes[next.index];
+                if (other.color.rgb() != shape.color.rgb() || other.clip != shape.clip) break;
+            }
+            shapes.paintRun(list, at, end, toDevice, dst, clips.at(at), scratch);
+            at = end - 1;
             continue;
         }
         if (item.index >= list.runs.size()) continue;

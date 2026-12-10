@@ -411,12 +411,13 @@ TEST(viewer_keeps_its_place_when_the_window_changes) {
     CHECK_EQ(v.frame().at(30, 12), kPaper);
     CHECK_EQ(v.frame().at(30, 11), kEdge);
 
-    // Part of the way through a page stays as far through it.
+    // Part of the way down a page stays as far down it: the top of the
+    // window is 400 rows on, which is row 388 of the page.
     v.scrollBy(400);
     CHECK_EQ(v.currentPage(), 3);
     v.setViewport(400, 500);
     CHECK_EQ(v.currentPage(), 3);
-    CHECK_EQ(v.scrollPosition(), 3 * 492LL + 198);   // 400 of 992 is 198 of 492
+    CHECK_EQ(v.scrollPosition(), 12 + 3 * 492LL + 189);   // row 388 of 976 is row 189 of 476
     // At the end of the document it stays at the end.
     v.run(Command::LastPage);
     v.setViewport(300, 900);
@@ -673,10 +674,11 @@ TEST(viewer_keeps_its_place_when_the_zoom_changes) {
     v.setZoom(Zoom::FitPage);                // fit page: 291 x 376, 392 apart
     CHECK(v.needsRedraw());
     CHECK_EQ(v.currentPage(), 2);
-    CHECK_EQ(v.scrollPosition(), 2 * 392LL + 178);   // 700 of 1538 is 178 of 392
+    // The top of the window was row 688 of the page: row 170 of 376.
+    CHECK_EQ(v.scrollPosition(), 12 + 2 * 392LL + 170);
     v.setZoom(Zoom::FitWidth);
     CHECK_EQ(v.currentPage(), 2);
-    CHECK_EQ(v.scrollPosition(), 2 * 1538LL + 698);
+    CHECK_EQ(v.scrollPosition(), 2 * 1538LL + 700);   // and back to the very row
     // The top of a page stays the top of the page.
     v.goToPage(4);
     v.setZoom(Zoom::FitPage);
@@ -824,6 +826,101 @@ TEST(viewer_keeps_what_is_read_in_place_while_zooming) {
     v.scrollBy(100);
     v.zoomBy(2);
     CHECK(v.scrollPosition() != 40LL);
+}
+
+TEST(viewer_keeps_its_place_while_the_window_is_dragged_narrower) {
+    BookFile file("viewer_drag.pdf", 400);
+    Viewer v;
+    std::string error;
+    CHECK(v.open(file.path, &error));
+    v.setViewport(717, 921);                 // fit width: pages of 693 x 897, 913 apart
+    v.goToPage(199);
+    v.scrollBy(120);                         // the top of the window is row 108 of page 200
+    CHECK_EQ(v.scrollPosition(), 199 * 913LL + 120);
+    const Pixmap before = v.frame();
+
+    // The edge of a window that is dragged gives a new size for every pixel
+    // it passes. At the end the pages are 356 x 461, 477 apart, and row 108
+    // of 897 is row 56 of 461: what a single change of size gives.
+    for (int w = 716; w >= 380; --w) v.setViewport(w, 921);
+    CHECK_EQ(v.currentPage(), 199);
+    CHECK_EQ(v.scrollPosition(), 12 + 199 * 477LL + 56);
+    // Dragged back, the window is where it started, to the pixel.
+    for (int w = 381; w <= 717; ++w) v.setViewport(w, 921);
+    CHECK_EQ(v.scrollPosition(), 199 * 913LL + 120);
+    CHECK(v.frame().px == before.px);
+    // The same for a hand that goes back and forth on the way, and for a
+    // corner, which changes the height as well.
+    for (int round = 0; round < 6; ++round) {
+        for (int w = 717; w >= 500 - 20 * round; w -= 1 + round) v.setViewport(w, 921 - (717 - w) / 2);
+        for (int w = 500 - 20 * round; w <= 640; w += 2) v.setViewport(w, 921 - (717 - w) / 2);
+    }
+    v.setViewport(380, 921);
+    CHECK_EQ(v.scrollPosition(), 12 + 199 * 477LL + 56);
+    v.setViewport(717, 921);
+    CHECK_EQ(v.scrollPosition(), 199 * 913LL + 120);
+
+    // Once the window has been scrolled, its place is where it then is:
+    // 40 rows on at the small size is row 96 of 461, and row 187 of 897.
+    v.setViewport(380, 921);
+    v.scrollBy(40);
+    v.setViewport(717, 921);
+    CHECK_EQ(v.scrollPosition(), 12 + 199 * 913LL + 187);
+
+    // Between fit width and fit page as well: there and back is the same row.
+    v.setZoom(Zoom::FitPage);
+    v.setZoom(Zoom::FitWidth);
+    CHECK_EQ(v.scrollPosition(), 12 + 199 * 913LL + 187);
+
+    // A higher window near the end of the document stops at the end, and
+    // made lower again is back where it was.
+    v.goToPage(398);
+    v.scrollBy(500);
+    const long long nearEnd = v.scrollPosition();
+    CHECK(nearEnd < v.scrollLimit());
+    for (int h = 922; h <= 1500; ++h) v.setViewport(717, h);
+    CHECK_EQ(v.scrollPosition(), v.scrollLimit());
+    for (int h = 1499; h >= 921; --h) v.setViewport(717, h);
+    CHECK_EQ(v.scrollPosition(), nearEnd);
+}
+
+TEST(viewer_keeps_the_line_at_the_top_of_the_window_when_it_is_resized) {
+    BookFile file("viewer_topline.pdf", 400);
+    Viewer v;
+    std::string error;
+    CHECK(v.open(file.path, &error));
+    v.setViewport(717, 921);
+    const double fitted = 693.0 / 612;
+    v.goToPage(199);
+    // "Page 200" on its page, as the window has it at fit width.
+    const InkBox text = inkBox(v.pageImage());
+    CHECK(text.pixels > 500);
+    // Scroll it to the top of the window, its top in the first row.
+    v.scrollBy(12 + text.y0);
+    const int current = v.currentPage();
+    struct Size {
+        int w, h;
+    };
+    // Wider, much narrower, wide and low, narrow and high, and as it was.
+    for (Size size : {Size{1400, 921}, Size{380, 921}, Size{1900, 300}, Size{300, 1100}, Size{717, 921}}) {
+        v.setViewport(size.w, size.h);
+        const double grown = v.scale() / fitted;
+        // Where the text has to be if it is still whole at the top of the window.
+        const double x0 = 12 + text.x0 * grown, x1 = 12 + text.x1 * grown, y1 = (text.y1 - text.y0) * grown;
+        const Pixmap& frame = v.frame();
+        Pixmap part(static_cast<int>(x1 - x0) + 20, static_cast<int>(y1) + 10, 0xFFFFFFFF);
+        for (int y = 0; y < part.h; ++y) {
+            for (int x = 0; x < part.w; ++x) part.px[static_cast<size_t>(y) * part.w + x] = frame.at(static_cast<int>(x0) - 10 + x, y);
+        }
+        const InkBox now = inkBox(part);
+        CHECK(now.pixels > 50);
+        CHECK_NEAR(now.y0, 0, 1.5);
+        CHECK_NEAR(now.y1, y1, 1.5);
+        CHECK_NEAR(now.x0, 10 + x0 - static_cast<int>(x0), 1.5);
+        CHECK_NEAR(now.x1, 10 + x1 - static_cast<int>(x0), 1.5);
+        CHECK_EQ(v.currentPage(), current);
+    }
+    CHECK_EQ(v.scrollPosition(), 199 * 913LL + 12 + text.y0);
 }
 
 TEST(viewer_scrolls_sideways_when_pages_are_wider_than_the_window) {
